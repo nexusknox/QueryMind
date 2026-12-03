@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+
+{% block content %}
+<section class="panel" aria-labelledby="db-heading">
+  <div class="panel-head">
+    <h2 id="db-heading">Database</h2>
+    <span class="status status-none">Not connected</span>
+  </div>
+  <form class="db-form">
+    <fieldset disabled>
+      <label for="db-path">SQLite database file</label>
+      <div class="input-row">
+        <input id="db-path" name="path" type="text" placeholder="/path/to/database.sqlite">
+        <button class="button" type="submit">Connect</button>
+      </div>
+    </fieldset>
+  </form>
+  <p class="muted small">Connecting a database is not available yet.</p>
+</section>
+
+<section class="panel" aria-labelledby="ask-heading">
+  <h2 id="ask-heading">Ask a question</h2>
+  <form class="ask-form">
+    <fieldset disabled>
+      <label class="visually-hidden" for="question">Question</label>
+      <textarea id="question" name="question" rows="3"
+                placeholder="e.g. Show me the five customers who have spent the most money."></textarea>
+      <div class="form-actions">
+        <button class="button" type="submit">Ask</button>
+      </div>
+    </fieldset>
+  </form>
+</section>
+
+<section class="panel" aria-labelledby="results-heading">
+  <h2 id="results-heading">Results</h2>
+  <div class="results-empty">
+    <p class="muted">No results yet. Connect a database and ask a question to see the generated SQL and its results here.</p>
+  </div>
+</section>
+{% endblock %}

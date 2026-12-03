@@ -2,6 +2,7 @@
 
 pub mod app_db;
 pub mod config;
+pub mod error;
 pub mod handlers;
 
 use sqlx::SqlitePool;
