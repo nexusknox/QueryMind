@@ -9,3 +9,6 @@
 
 # Local environment overrides (may contain API keys)
 .env
+
+# User databases available for connection (QUERYMIND_DATABASES_DIR)
+/databases/

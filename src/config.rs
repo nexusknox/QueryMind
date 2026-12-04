@@ -6,6 +6,7 @@ use std::path::PathBuf;
 const DEFAULT_BIND_ADDR: &str = "127.0.0.1:4000";
 const DEFAULT_DATABASE_PATH: &str = "data/querymind.db";
 const DEFAULT_STATIC_DIR: &str = "static";
+const DEFAULT_DATABASES_DIR: &str = "databases";
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -16,6 +17,9 @@ pub struct Config {
     pub database_path: PathBuf,
     /// Directory containing static assets such as CSS (`QUERYMIND_STATIC_DIR`).
     pub static_dir: PathBuf,
+    /// The only directory users may connect databases from
+    /// (`QUERYMIND_DATABASES_DIR`). Paths outside it are rejected.
+    pub databases_dir: PathBuf,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -54,6 +58,7 @@ impl Config {
             bind_addr,
             database_path: get("QUERYMIND_DATABASE_PATH", DEFAULT_DATABASE_PATH).into(),
             static_dir: get("QUERYMIND_STATIC_DIR", DEFAULT_STATIC_DIR).into(),
+            databases_dir: get("QUERYMIND_DATABASES_DIR", DEFAULT_DATABASES_DIR).into(),
         })
     }
 }
@@ -74,6 +79,7 @@ mod tests {
         assert_eq!(cfg.bind_addr.to_string(), DEFAULT_BIND_ADDR);
         assert_eq!(cfg.database_path, PathBuf::from(DEFAULT_DATABASE_PATH));
         assert_eq!(cfg.static_dir, PathBuf::from(DEFAULT_STATIC_DIR));
+        assert_eq!(cfg.databases_dir, PathBuf::from(DEFAULT_DATABASES_DIR));
     }
 
     #[test]
@@ -88,6 +94,7 @@ mod tests {
             ("QUERYMIND_BIND_ADDR", "0.0.0.0:8080"),
             ("QUERYMIND_DATABASE_PATH", "/var/lib/querymind/app.db"),
             ("QUERYMIND_STATIC_DIR", "/srv/querymind/static"),
+            ("QUERYMIND_DATABASES_DIR", "/srv/querymind/databases"),
         ])
         .unwrap();
         assert_eq!(cfg.bind_addr.to_string(), "0.0.0.0:8080");
@@ -96,6 +103,7 @@ mod tests {
             PathBuf::from("/var/lib/querymind/app.db")
         );
         assert_eq!(cfg.static_dir, PathBuf::from("/srv/querymind/static"));
+        assert_eq!(cfg.databases_dir, PathBuf::from("/srv/querymind/databases"));
     }
 
     #[test]
