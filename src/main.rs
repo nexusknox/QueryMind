@@ -1,3 +1,5 @@
+use querymind::connections::allowed_dir::AllowedDir;
+use querymind::connections::manager::ConnectionManager;
 use querymind::{AppState, app_db, config::Config, handlers};
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
@@ -15,9 +17,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let pool = app_db::connect(&config.database_path).await?;
     tracing::info!(path = %config.database_path.display(), "application database ready");
 
+    let allowed = AllowedDir::new(&config.databases_dir)
+        .await
+        .map_err(|err| {
+            format!(
+                "cannot use databases folder {}: {err}",
+                config.databases_dir.display()
+            )
+        })?;
+    tracing::info!(dir = %config.databases_dir.display(), "databases folder ready");
+    let connections = ConnectionManager::new(allowed);
+
     let app = handlers::router(
         AppState {
             app_db: pool.clone(),
+            connections: connections.clone(),
         },
         &config.static_dir,
     );
@@ -31,6 +45,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_graceful_shutdown(shutdown_signal())
         .await?;
 
+    connections.disconnect().await;
     pool.close().await;
     tracing::info!("shutdown complete");
     Ok(())

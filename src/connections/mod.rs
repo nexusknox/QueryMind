@@ -9,6 +9,7 @@
 //!   QueryMind does should change a single byte of them.
 
 pub mod allowed_dir;
+pub mod manager;
 pub mod sqlite_file;
 
 use std::io;

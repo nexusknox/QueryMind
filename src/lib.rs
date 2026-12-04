@@ -8,6 +8,8 @@ pub mod handlers;
 
 use sqlx::SqlitePool;
 
+use crate::connections::manager::ConnectionManager;
+
 /// Shared state handed to every request handler.
 ///
 /// Axum clones the state for each request, so it must be cheap to clone.
@@ -17,4 +19,7 @@ use sqlx::SqlitePool;
 pub struct AppState {
     /// QueryMind's own database. Never used for a user's questions.
     pub app_db: SqlitePool,
+    /// The user's connected database (read-only), if any. Kept separate
+    /// from `app_db` so the two can never be confused.
+    pub connections: ConnectionManager,
 }

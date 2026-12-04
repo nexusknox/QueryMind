@@ -1,0 +1,245 @@
+//! Tracking which external database is currently connected.
+
+use std::sync::Arc;
+
+use sqlx::SqlitePool;
+use tokio::sync::RwLock;
+
+use super::ConnectionError;
+use super::allowed_dir::AllowedDir;
+use super::sqlite_file::open_read_only;
+
+/// The connected database: its read-only pool plus display details.
+struct ActiveConnection {
+    info: ConnectionInfo,
+    pool: SqlitePool,
+}
+
+/// What the UI shows about the current connection. Contains no absolute
+/// paths.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectionInfo {
+    /// File name relative to the databases folder.
+    pub name: String,
+    /// When the connection was made, e.g. "2026-12-04 09:15:02 UTC".
+    pub connected_at: String,
+}
+
+/// Owns the (at most one) active external database connection.
+///
+/// # Why `Arc<RwLock<...>>` here
+///
+/// Most state in this app is read-only after startup, so it needs no lock.
+/// The current connection is the exception: one request (Connect) changes
+/// it and every other request must see that change. That's genuinely
+/// shared, mutable state, which is what `Arc` + a lock are for:
+///
+/// * `Arc` (atomically reference-counted pointer) lets every clone of
+///   `ConnectionManager`, one per request via Axum's state, point at the
+///   *same* slot rather than a copy.
+/// * `RwLock` allows many simultaneous readers (pages showing the current
+///   database) but only one writer (connect/disconnect) at a time.
+///
+/// Tokio's `RwLock` is used instead of `std::sync::RwLock` because it never
+/// blocks an async worker thread while waiting; it yields instead. Locks
+/// are only held briefly, and never while closing a pool.
+#[derive(Clone)]
+pub struct ConnectionManager {
+    allowed: Arc<AllowedDir>,
+    active: Arc<RwLock<Option<ActiveConnection>>>,
+}
+
+impl ConnectionManager {
+    pub fn new(allowed: AllowedDir) -> Self {
+        Self {
+            allowed: Arc::new(allowed),
+            active: Arc::new(RwLock::new(None)),
+        }
+    }
+
+    /// Connects to `input` (relative to the databases folder), replacing
+    /// and closing any existing connection. On failure the existing
+    /// connection is left untouched.
+    pub async fn connect(&self, input: &str) -> Result<ConnectionInfo, ConnectionError> {
+        let file = self.allowed.resolve(input).await?;
+        let (pool, connected_at) = open_read_only(&file).await?;
+        let info = ConnectionInfo {
+            name: file.name,
+            connected_at,
+        };
+
+        let new = ActiveConnection {
+            info: info.clone(),
+            pool,
+        };
+        // `replace` swaps in the new connection and hands back the old one.
+        // The write guard is a temporary, dropped at the end of this
+        // statement, so the lock is released before we await `close()`.
+        let previous = self.active.write().await.replace(new);
+        if let Some(old) = previous {
+            old.pool.close().await;
+        }
+        Ok(info)
+    }
+
+    /// Closes the current connection. Returns `false` if none was open.
+    pub async fn disconnect(&self) -> bool {
+        let previous = self.active.write().await.take();
+        match previous {
+            Some(old) => {
+                old.pool.close().await;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Details of the current connection, if any.
+    pub async fn current(&self) -> Option<ConnectionInfo> {
+        self.active.read().await.as_ref().map(|c| c.info.clone())
+    }
+
+    /// A handle to the current read-only pool, if connected. Cloning a
+    /// pool is cheap; it shares the same underlying connections.
+    pub async fn pool(&self) -> Option<SqlitePool> {
+        self.active.read().await.as_ref().map(|c| c.pool.clone())
+    }
+
+    /// Database files that can be connected. Listing errors are logged and
+    /// treated as an empty list so the page still renders.
+    pub async fn available_databases(&self) -> Vec<String> {
+        self.allowed.list_databases().await.unwrap_or_else(|err| {
+            tracing::warn!(%err, "could not list the databases folder");
+            Vec::new()
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+    use std::path::{Path, PathBuf};
+
+    async fn setup(name: &str) -> (ConnectionManager, PathBuf) {
+        let base =
+            std::env::temp_dir().join(format!("querymind-manager-{}-{name}", std::process::id()));
+        let _ = tokio::fs::remove_dir_all(&base).await;
+        let dir = base.join("databases");
+        let manager = ConnectionManager::new(AllowedDir::new(&dir).await.unwrap());
+        (manager, dir)
+    }
+
+    async fn create_db(path: &Path, table: &str) {
+        let options = SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .unwrap();
+        // Table names come from the test itself, not from user input.
+        let sql = match table {
+            "orders" => "CREATE TABLE orders (id INTEGER PRIMARY KEY)",
+            _ => "CREATE TABLE customers (id INTEGER PRIMARY KEY)",
+        };
+        sqlx::query(sql).execute(&pool).await.unwrap();
+        pool.close().await;
+    }
+
+    async fn has_table(manager: &ConnectionManager, table: &str) -> bool {
+        let pool = manager.pool().await.unwrap();
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?",
+        )
+        .bind(table)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        count == 1
+    }
+
+    async fn cleanup(dir: &Path) {
+        if let Some(base) = dir.parent() {
+            let _ = tokio::fs::remove_dir_all(base).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn starts_disconnected() {
+        let (manager, dir) = setup("empty").await;
+        assert!(manager.current().await.is_none());
+        assert!(manager.pool().await.is_none());
+        assert!(!manager.disconnect().await);
+        cleanup(&dir).await;
+    }
+
+    #[tokio::test]
+    async fn connect_disconnect_and_reconnect() {
+        let (manager, dir) = setup("cycle").await;
+        create_db(&dir.join("shop.db"), "customers").await;
+
+        let info = manager.connect("shop.db").await.unwrap();
+        assert_eq!(info.name, "shop.db");
+        assert_eq!(manager.current().await, Some(info));
+        assert!(has_table(&manager, "customers").await);
+
+        assert!(manager.disconnect().await);
+        assert!(manager.current().await.is_none());
+        assert!(manager.pool().await.is_none());
+
+        manager.connect("shop.db").await.unwrap();
+        assert!(has_table(&manager, "customers").await);
+
+        manager.disconnect().await;
+        cleanup(&dir).await;
+    }
+
+    #[tokio::test]
+    async fn switching_closes_the_previous_pool() {
+        let (manager, dir) = setup("switch").await;
+        create_db(&dir.join("shop.db"), "customers").await;
+        create_db(&dir.join("sales.sqlite"), "orders").await;
+
+        manager.connect("shop.db").await.unwrap();
+        let old_pool = manager.pool().await.unwrap();
+
+        manager.connect("sales.sqlite").await.unwrap();
+        assert_eq!(manager.current().await.unwrap().name, "sales.sqlite");
+        assert!(has_table(&manager, "orders").await);
+        assert!(!has_table(&manager, "customers").await);
+        assert!(old_pool.is_closed(), "previous pool should be closed");
+
+        manager.disconnect().await;
+        cleanup(&dir).await;
+    }
+
+    #[tokio::test]
+    async fn failed_connect_keeps_existing_connection() {
+        let (manager, dir) = setup("keep").await;
+        create_db(&dir.join("shop.db"), "customers").await;
+        tokio::fs::write(dir.join("notes.db"), "not a database")
+            .await
+            .unwrap();
+
+        manager.connect("shop.db").await.unwrap();
+        assert!(manager.connect("notes.db").await.is_err());
+        assert!(manager.connect("../escape.db").await.is_err());
+        assert_eq!(manager.current().await.unwrap().name, "shop.db");
+
+        manager.disconnect().await;
+        cleanup(&dir).await;
+    }
+
+    #[tokio::test]
+    async fn lists_available_databases() {
+        let (manager, dir) = setup("list").await;
+        create_db(&dir.join("shop.db"), "customers").await;
+        tokio::fs::write(dir.join("readme.txt"), "hi")
+            .await
+            .unwrap();
+        assert_eq!(manager.available_databases().await, ["shop.db"]);
+        cleanup(&dir).await;
+    }
+}

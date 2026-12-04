@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
+use querymind::connections::allowed_dir::AllowedDir;
+use querymind::connections::manager::ConnectionManager;
 use querymind::{AppState, app_db, handlers};
 // `oneshot` sends a single request to a service without starting a server.
 use tower::ServiceExt;
@@ -13,11 +15,13 @@ use tower::ServiceExt;
 async fn test_app(name: &str) -> (Router, PathBuf) {
     let dir = std::env::temp_dir().join(format!("querymind-http-{}-{name}", std::process::id()));
     let pool = app_db::connect(&dir.join("app.db")).await.unwrap();
+    let allowed = AllowedDir::new(&dir.join("databases")).await.unwrap();
+    let state = AppState {
+        app_db: pool,
+        connections: ConnectionManager::new(allowed),
+    };
     let static_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("static");
-    (
-        handlers::router(AppState { app_db: pool }, &static_dir),
-        dir,
-    )
+    (handlers::router(state, &static_dir), dir)
 }
 
 async fn get(app: Router, uri: &str) -> (StatusCode, String, String) {
