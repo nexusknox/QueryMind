@@ -4,6 +4,7 @@
 //! Database access, SQL generation and validation will live in their own
 //! modules and be called from here.
 
+mod connection;
 mod home;
 
 use std::path::Path;
@@ -12,7 +13,7 @@ use askama::Template;
 use axum::Router;
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use tower_http::services::ServeDir;
 use tower_http::trace::{DefaultMakeSpan, DefaultOnResponse, TraceLayer};
 use tracing::Level;
@@ -23,6 +24,8 @@ use crate::AppState;
 pub fn router(state: AppState, static_dir: &Path) -> Router {
     Router::new()
         .route("/", get(home::index))
+        .route("/connection", post(connection::connect))
+        .route("/connection/disconnect", post(connection::disconnect))
         .nest_service("/static", ServeDir::new(static_dir))
         .fallback(not_found)
         .layer(

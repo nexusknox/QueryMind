@@ -1,8 +1,13 @@
 //! Homepage: database connection, question input and results sections.
 
 use askama::Template;
-use axum::response::Html;
+use axum::extract::{Query, State};
+use axum::http::StatusCode;
+use axum::response::{Html, IntoResponse, Response};
+use serde::Deserialize;
 
+use crate::AppState;
+use crate::connections::manager::ConnectionInfo;
 use crate::error::AppError;
 
 /// `#[derive(Template)]` makes Askama compile `templates/home.html` into
@@ -12,9 +17,84 @@ use crate::error::AppError;
 #[template(path = "home.html")]
 struct HomeTemplate {
     title: &'static str,
+    connection: Option<ConnectionInfo>,
+    databases: Vec<DatabaseOption>,
+    /// Value to show in the path input (what the user last typed).
+    path_value: String,
+    error: Option<String>,
+    message: Option<&'static str>,
 }
 
-pub async fn index() -> Result<Html<String>, AppError> {
-    let page = HomeTemplate { title: "Home" };
-    Ok(Html(page.render()?))
+/// One entry in the "available databases" list.
+struct DatabaseOption {
+    name: String,
+    is_current: bool,
+}
+
+#[derive(Deserialize)]
+pub struct HomeQuery {
+    msg: Option<String>,
+}
+
+/// Only known `?msg=` codes produce text, so the page never echoes
+/// arbitrary query-string input.
+fn flash_message(code: Option<&str>) -> Option<&'static str> {
+    match code? {
+        "connected" => Some("Database connected."),
+        "disconnected" => Some("Database disconnected."),
+        "not_connected" => Some("No database was connected."),
+        _ => None,
+    }
+}
+
+pub async fn index(
+    State(state): State<AppState>,
+    Query(query): Query<HomeQuery>,
+) -> Result<Response, AppError> {
+    render(
+        &state,
+        StatusCode::OK,
+        HomeView {
+            message: flash_message(query.msg.as_deref()),
+            ..HomeView::default()
+        },
+    )
+    .await
+}
+
+/// The parts of the homepage that differ between requests.
+#[derive(Default)]
+pub(super) struct HomeView {
+    pub path_value: String,
+    pub error: Option<String>,
+    pub message: Option<&'static str>,
+}
+
+/// Renders the homepage with the current connection state.
+pub(super) async fn render(
+    state: &AppState,
+    status: StatusCode,
+    view: HomeView,
+) -> Result<Response, AppError> {
+    let connection = state.connections.current().await;
+    let databases = state
+        .connections
+        .available_databases()
+        .await
+        .into_iter()
+        .map(|name| DatabaseOption {
+            is_current: connection.as_ref().is_some_and(|c| c.name == name),
+            name,
+        })
+        .collect();
+
+    let page = HomeTemplate {
+        title: "Home",
+        connection,
+        databases,
+        path_value: view.path_value,
+        error: view.error,
+        message: view.message,
+    };
+    Ok((status, Html(page.render()?)).into_response())
 }

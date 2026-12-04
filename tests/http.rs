@@ -64,11 +64,12 @@ async fn homepage_has_all_sections() {
 }
 
 #[tokio::test]
-async fn placeholder_controls_are_disabled() {
+async fn question_box_stays_disabled_until_its_phase() {
     let (app, dir) = test_app("disabled").await;
     let (_, _, body) = get(app, "/").await;
-    // Both forms are wrapped in a disabled fieldset until their phase lands.
-    assert_eq!(body.matches("<fieldset disabled>").count(), 2);
+    // Only the question form is still a placeholder; the database form works.
+    assert_eq!(body.matches("<fieldset disabled>").count(), 1);
+    assert!(body.contains(r#"action="/connection""#));
     let _ = tokio::fs::remove_dir_all(dir).await;
 }
 

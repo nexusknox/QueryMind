@@ -4,18 +4,64 @@
 <section class="panel" aria-labelledby="db-heading">
   <div class="panel-head">
     <h2 id="db-heading">Database</h2>
+    {% if connection.is_some() %}
+    <span class="status status-ok">Connected</span>
+    {% else %}
     <span class="status status-none">Not connected</span>
+    {% endif %}
   </div>
-  <form class="db-form">
-    <fieldset disabled>
-      <label for="db-path">SQLite database file</label>
-      <div class="input-row">
-        <input id="db-path" name="path" type="text" placeholder="/path/to/database.sqlite">
-        <button class="button" type="submit">Connect</button>
-      </div>
-    </fieldset>
+
+  {% if let Some(message) = message %}
+  <p class="flash" role="status">{{ message }}</p>
+  {% endif %}
+  {% if let Some(error) = error %}
+  <p class="alert" role="alert">{{ error }}</p>
+  {% endif %}
+
+  {% if let Some(conn) = connection %}
+  <div class="current-db">
+    <div>
+      <strong class="db-name">{{ conn.name }}</strong>
+      <span class="muted small-inline">read-only &middot; connected {{ conn.connected_at }}</span>
+    </div>
+    <form method="post" action="/connection/disconnect">
+      <button class="button button-secondary" type="submit">Disconnect</button>
+    </form>
+  </div>
+  {% endif %}
+
+  <form class="db-form" method="post" action="/connection">
+    <label for="db-path">Database file</label>
+    <div class="input-row">
+      <input id="db-path" name="path" type="text" autocomplete="off" spellcheck="false"
+             placeholder="e.g. shop.db" value="{{ path_value }}">
+      <button class="button" type="submit">{% if connection.is_some() %}Switch{% else %}Connect{% endif %}</button>
+    </div>
+    <p class="muted small">Enter a file name relative to the databases folder. Databases are opened read-only.</p>
   </form>
-  <p class="muted small">Connecting a database is not available yet.</p>
+
+  {% if !databases.is_empty() %}
+  <div class="db-list">
+    <h3>Available databases</h3>
+    <ul>
+      {% for db in databases %}
+      <li>
+        <span class="db-file">{{ db.name }}</span>
+        {% if db.is_current %}
+        <span class="status status-ok">Current</span>
+        {% else %}
+        <form method="post" action="/connection">
+          <input type="hidden" name="path" value="{{ db.name }}">
+          <button class="link-button" type="submit">Connect</button>
+        </form>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+  </div>
+  {% else %}
+  <p class="muted small">No database files (.db, .sqlite, .sqlite3) found in the databases folder.</p>
+  {% endif %}
 </section>
 
 <section class="panel" aria-labelledby="ask-heading">
