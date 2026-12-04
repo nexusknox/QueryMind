@@ -1,0 +1,52 @@
+//! Connections to external (user-provided) SQLite databases.
+//!
+//! These databases are what users ask questions about. They are kept
+//! strictly apart from QueryMind's own application database:
+//!
+//! * only files inside the configured databases directory may be opened
+//!   ([`allowed_dir`]);
+//! * they are opened read-only, with `query_only` enabled, and nothing
+//!   QueryMind does should change a single byte of them.
+
+pub mod allowed_dir;
+
+use std::io;
+
+/// Reasons a database could not be connected.
+///
+/// The `Display` text of each variant is safe to show to users: it only
+/// ever mentions paths relative to the databases directory. Underlying
+/// I/O or SQLite errors are kept as `source` so they can be logged.
+#[derive(Debug, thiserror::Error)]
+pub enum ConnectionError {
+    #[error("Enter the name of a database file.")]
+    EmptyPath,
+    #[error("Only databases inside the databases folder can be connected.")]
+    OutsideAllowedDir,
+    #[error("No database named \"{0}\" was found in the databases folder.")]
+    NotFound(String),
+    #[error("\"{0}\" is a folder, not a database file.")]
+    NotAFile(String),
+    #[error("QueryMind does not have permission to read \"{0}\".")]
+    PermissionDenied(String),
+    #[error("Could not read \"{name}\".")]
+    Io {
+        name: String,
+        #[source]
+        source: io::Error,
+    },
+}
+
+impl ConnectionError {
+    /// Builds the right variant for an I/O error on the file `name`.
+    fn from_io(name: &str, err: io::Error) -> Self {
+        match err.kind() {
+            io::ErrorKind::NotFound => Self::NotFound(name.to_owned()),
+            io::ErrorKind::PermissionDenied => Self::PermissionDenied(name.to_owned()),
+            _ => Self::Io {
+                name: name.to_owned(),
+                source: err,
+            },
+        }
+    }
+}
