@@ -9,6 +9,7 @@
 //!   QueryMind does should change a single byte of them.
 
 pub mod allowed_dir;
+pub mod sqlite_file;
 
 use std::io;
 
@@ -29,6 +30,14 @@ pub enum ConnectionError {
     NotAFile(String),
     #[error("QueryMind does not have permission to read \"{0}\".")]
     PermissionDenied(String),
+    #[error("\"{0}\" is not a SQLite database.")]
+    NotSqlite(String),
+    #[error("\"{name}\" could not be opened as a SQLite database. It may be corrupt.")]
+    Unreadable {
+        name: String,
+        #[source]
+        source: sqlx::Error,
+    },
     #[error("Could not read \"{name}\".")]
     Io {
         name: String,
