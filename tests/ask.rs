@@ -1,0 +1,572 @@
+//! End-to-end tests for asking questions.
+//!
+//! A tiny local HTTP server stands in for the AI provider, so these tests
+//! never touch the network or need a real API key. It records each request
+//! it receives and answers with whatever reply the test configures.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::extract::State;
+use axum::http::{HeaderMap, Request, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use querymind::ai::AiClient;
+use querymind::config::{AiSettings, ApiKey};
+use querymind::connections::allowed_dir::AllowedDir;
+use querymind::connections::manager::ConnectionManager;
+use querymind::{AppState, app_db, handlers};
+use reqwest::Url;
+use serde_json::{Value, json};
+use sqlx::SqlitePool;
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+use tokio::net::TcpListener;
+use tower::ServiceExt;
+
+const API_KEY: &str = "sk-test-key-1234";
+
+/// What the fake provider answers with.
+#[derive(Clone)]
+struct Reply {
+    status: u16,
+    body: String,
+    delay: Duration,
+}
+
+/// A request the fake provider received.
+struct Received {
+    authorization: Option<String>,
+    body: Value,
+}
+
+#[derive(Clone)]
+struct MockProvider {
+    reply: Arc<Mutex<Reply>>,
+    received: Arc<Mutex<Vec<Received>>>,
+}
+
+impl MockProvider {
+    /// Starts the fake provider on a free local port.
+    async fn start() -> (Self, Url) {
+        let mock = Self {
+            reply: Arc::new(Mutex::new(Reply {
+                status: 200,
+                body: String::new(),
+                delay: Duration::ZERO,
+            })),
+            received: Arc::new(Mutex::new(Vec::new())),
+        };
+        let app = Router::new()
+            .route("/v1/chat/completions", post(chat))
+            .with_state(mock.clone());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let url = Url::parse(&format!("http://127.0.0.1:{port}/v1")).unwrap();
+        (mock, url)
+    }
+
+    fn set(&self, status: u16, body: impl Into<String>) {
+        *self.reply.lock().unwrap() = Reply {
+            status,
+            body: body.into(),
+            delay: Duration::ZERO,
+        };
+    }
+
+    /// Replies as the model would, with `content` as the message text.
+    fn model_says(&self, content: Value) {
+        let content = match content {
+            Value::String(text) => text,
+            other => other.to_string(),
+        };
+        self.set(
+            200,
+            json!({
+                "id": "chatcmpl-test",
+                "object": "chat.completion",
+                "choices": [{
+                    "index": 0,
+                    "message": { "role": "assistant", "content": content },
+                    "finish_reason": "stop"
+                }]
+            })
+            .to_string(),
+        );
+    }
+
+    fn delay(&self, delay: Duration) {
+        self.reply.lock().unwrap().delay = delay;
+    }
+
+    fn request_count(&self) -> usize {
+        self.received.lock().unwrap().len()
+    }
+}
+
+async fn chat(State(mock): State<MockProvider>, headers: HeaderMap, body: String) -> Response {
+    mock.received.lock().unwrap().push(Received {
+        authorization: headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned),
+        body: serde_json::from_str(&body).unwrap_or(Value::Null),
+    });
+    let reply = mock.reply.lock().unwrap().clone();
+    tokio::time::sleep(reply.delay).await;
+    (
+        StatusCode::from_u16(reply.status).unwrap(),
+        [(header::CONTENT_TYPE, "application/json")],
+        reply.body,
+    )
+        .into_response()
+}
+
+struct TestApp {
+    router: Router,
+    app_db: SqlitePool,
+    connections: ConnectionManager,
+    base: PathBuf,
+}
+
+impl TestApp {
+    /// An app with the AI client pointed at `ai_url` (or no AI at all),
+    /// and a `shop.db` database available to connect.
+    async fn new(name: &str, ai_url: Option<Url>, timeout: Duration) -> Self {
+        let base =
+            std::env::temp_dir().join(format!("querymind-ask-{}-{name}", std::process::id()));
+        let _ = tokio::fs::remove_dir_all(&base).await;
+        let app_db = app_db::connect(&base.join("data/app.db")).await.unwrap();
+        let connections =
+            ConnectionManager::new(AllowedDir::new(&base.join("databases")).await.unwrap());
+        create_shop(&base.join("databases/shop.db")).await;
+
+        let ai = ai_url.map(|base_url| {
+            let settings = AiSettings {
+                api_key: Some(ApiKey::new(API_KEY)),
+                base_url,
+                model: "test-model".into(),
+                timeout,
+            };
+            Arc::new(AiClient::from_settings(&settings).unwrap().unwrap())
+        });
+        let state = AppState {
+            app_db: app_db.clone(),
+            connections: connections.clone(),
+            ai,
+        };
+        let static_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("static");
+        Self {
+            router: handlers::router(state, &static_dir),
+            app_db,
+            connections,
+            base,
+        }
+    }
+
+    async fn with_mock(name: &str) -> (Self, MockProvider) {
+        let (mock, url) = MockProvider::start().await;
+        let app = Self::new(name, Some(url), Duration::from_secs(10)).await;
+        (app, mock)
+    }
+
+    async fn send(&self, request: Request<Body>) -> (StatusCode, String) {
+        let response = self.router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    async fn get(&self, uri: &str) -> (StatusCode, String) {
+        self.send(Request::get(uri).body(Body::empty()).unwrap())
+            .await
+    }
+
+    async fn post(&self, uri: &str, form: &str) -> (StatusCode, String) {
+        let request = Request::post(uri)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(form.to_owned()))
+            .unwrap();
+        self.send(request).await
+    }
+
+    async fn connect_shop(&self) {
+        let (status, _) = self.post("/connection", "path=shop.db").await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+    }
+
+    async fn ask(&self, question: &str) -> (StatusCode, String) {
+        let form = format!("question={}", urlencode(question));
+        self.post("/ask", &form).await
+    }
+
+    async fn customer_count(&self) -> i64 {
+        let pool = writable(&self.base.join("databases/shop.db")).await;
+        let (count,): (i64,) = sqlx::query_as("SELECT count(*) FROM customers")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+        count
+    }
+
+    async fn cleanup(self) {
+        self.connections.disconnect().await;
+        self.app_db.close().await;
+        let _ = tokio::fs::remove_dir_all(self.base).await;
+    }
+}
+
+fn urlencode(text: &str) -> String {
+    text.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            b' ' => "+".to_owned(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+async fn writable(path: &Path) -> SqlitePool {
+    let options = SqliteConnectOptions::new()
+        .filename(path)
+        .create_if_missing(true);
+    SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await
+        .unwrap()
+}
+
+async fn create_shop(path: &Path) {
+    let pool = writable(path).await;
+    for sql in [
+        "CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT NOT NULL)",
+        "CREATE TABLE orders (
+            id INTEGER PRIMARY KEY,
+            customer_id INTEGER NOT NULL REFERENCES customers (id),
+            total REAL NOT NULL
+        )",
+        "INSERT INTO customers (name) VALUES ('Ada'), ('Grace')",
+        "INSERT INTO orders (customer_id, total) VALUES (1, 10.5), (2, 99.0)",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn proposed_sql_is_shown_but_not_run() {
+    let (app, mock) = TestApp::with_mock("sql").await;
+    app.connect_shop().await;
+    mock.model_says(json!({
+        "status": "sql",
+        "sql": "SELECT c.name, SUM(o.total) AS spent FROM customers c JOIN orders o ON o.customer_id = c.id GROUP BY c.id ORDER BY spent DESC LIMIT 5",
+        "explanation": "Adds up each customer's orders and lists the top five.",
+        "clarification": null
+    }));
+
+    let (status, body) = app
+        .ask("Show me the five customers who have spent the most money.")
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("Generated SQL"), "{body}");
+    assert!(body.contains("SELECT c.name, SUM(o.total) AS spent FROM customers c"));
+    assert!(
+        body.contains("Adds up each customer&#39;s orders")
+            || body.contains("Adds up each customer&#x27;s orders"),
+        "{body}"
+    );
+    assert!(body.contains("not been checked or run"));
+    // The question stays in the box for editing.
+    assert!(body.contains(">Show me the five customers who have spent the most money.</textarea>"));
+
+    {
+        let received = mock.received.lock().unwrap();
+        assert_eq!(received.len(), 1);
+        let request = &received[0];
+        assert_eq!(
+            request.authorization.as_deref(),
+            Some(format!("Bearer {API_KEY}").as_str())
+        );
+        assert_eq!(request.body["model"], "test-model");
+        assert_eq!(request.body["response_format"]["type"], "json_object");
+        let system = request.body["messages"][0]["content"].as_str().unwrap();
+        assert!(
+            system.contains("Never invent tables or columns"),
+            "{system}"
+        );
+        let user = request.body["messages"][1]["content"].as_str().unwrap();
+        assert!(user.contains("TABLE \"customers\""), "{user}");
+        assert!(
+            user.contains("FOREIGN KEY (\"customer_id\") REFERENCES \"customers\" (\"id\")"),
+            "{user}"
+        );
+        assert!(
+            user.contains("<question>\nShow me the five customers"),
+            "{user}"
+        );
+        // Only structure goes to the model: no row data, no file paths.
+        assert!(!user.contains("Ada") && !user.contains("Grace"), "{user}");
+        assert!(
+            !user.contains("shop.db") && !user.contains("databases"),
+            "{user}"
+        );
+    }
+
+    app.cleanup().await;
+}
+
+#[tokio::test]
+async fn destructive_sql_from_the_model_is_never_executed() {
+    let (app, mock) = TestApp::with_mock("destructive").await;
+    app.connect_shop().await;
+    mock.model_says(json!({
+        "status": "sql",
+        "sql": "DELETE FROM customers",
+        "explanation": "Deletes everything."
+    }));
+
+    let (status, body) = app.ask("Remove all customers").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("DELETE FROM customers"));
+    assert!(body.contains("not been checked or run"));
+    assert_eq!(app.customer_count().await, 2);
+
+    app.cleanup().await;
+}
+
+#[tokio::test]
+async fn model_output_is_html_escaped() {
+    let (app, mock) = TestApp::with_mock("escape").await;
+    app.connect_shop().await;
+    mock.model_says(json!({
+        "status": "sql",
+        "sql": "SELECT '<script>alert(1)</script>' AS x",
+        "explanation": "<img src=x onerror=alert(2)>"
+    }));
+
+    let (_, body) = app.ask("anything").await;
+    assert!(!body.contains("<script>alert(1)"), "{body}");
+    assert!(!body.contains("<img src=x"), "{body}");
+    assert!(body.contains("&#60;script&#62;alert(1)"), "{body}");
+
+    app.cleanup().await;
+}
+
+#[tokio::test]
+async fn clarification_and_missing_information_are_shown() {
+    let (app, mock) = TestApp::with_mock("clarify").await;
+    app.connect_shop().await;
+
+    mock.model_says(json!({
+        "status": "clarification",
+        "sql": null,
+        "explanation": "Sales could mean order count or order total.",
+        "clarification": "Do you mean the number of orders or the total amount?"
+    }));
+    let (status, body) = app.ask("Who are the best customers?").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("The question needs clarifying"));
+    assert!(body.contains("Do you mean the number of orders or the total amount?"));
+    assert!(!body.contains("Generated SQL"));
+
+    mock.model_says(json!({
+        "status": "cannot_answer",
+        "sql": null,
+        "explanation": "There is no table with employee data.",
+        "clarification": null
+    }));
+    let (status, body) = app.ask("How many employees are there?").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("This database can"));
+    assert!(body.contains("There is no table with employee data."));
+    assert!(!body.contains("Generated SQL"));
+
+    app.cleanup().await;
+}
+
+#[tokio::test]
+async fn malformed_model_replies_are_reported() {
+    let (app, mock) = TestApp::with_mock("malformed").await;
+    app.connect_shop().await;
+
+    for content in [
+        json!("Sure! SELECT * FROM customers"),
+        json!({ "status": "sql", "sql": "" }),
+        json!({ "status": "run_this", "sql": "SELECT 1" }),
+    ] {
+        mock.model_says(content.clone());
+        let (status, body) = app.ask("List customers").await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{content}");
+        assert!(
+            body.contains("not in the expected format"),
+            "{content}: {body}"
+        );
+        assert!(!body.contains("Generated SQL"));
+    }
+
+    // A response that isn't a chat completion at all.
+    mock.set(200, "<html>proxy login page</html>");
+    let (status, body) = app.ask("List customers").await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert!(body.contains("could not use"), "{body}");
+
+    app.cleanup().await;
+}
+
+#[tokio::test]
+async fn provider_errors_are_explained_without_leaking_details() {
+    let (app, mock) = TestApp::with_mock("errors").await;
+    app.connect_shop().await;
+
+    let cases = [
+        (
+            401,
+            "Incorrect API key provided: sk-tes****1234",
+            "rejected the API key",
+        ),
+        (
+            429,
+            "You exceeded your current quota",
+            "rate limit or quota",
+        ),
+        (
+            404,
+            "The model `test-model` does not exist",
+            "QUERYMIND_AI_MODEL",
+        ),
+        (503, "The engine is currently overloaded", "having problems"),
+    ];
+    for (code, provider_message, expected) in cases {
+        mock.set(
+            code,
+            json!({ "error": { "message": provider_message, "type": "error" } }).to_string(),
+        );
+        let (status, body) = app.ask("List customers").await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{code}");
+        assert!(body.contains(expected), "{code}: {body}");
+        assert!(
+            !body.contains(provider_message),
+            "{code} leaked provider text"
+        );
+        assert!(!body.contains(API_KEY));
+    }
+
+    app.cleanup().await;
+}
+
+#[tokio::test]
+async fn slow_providers_time_out() {
+    let (mock, url) = MockProvider::start().await;
+    let app = TestApp::new("timeout", Some(url), Duration::from_secs(1)).await;
+    app.connect_shop().await;
+    mock.model_says(json!({ "status": "sql", "sql": "SELECT 1", "explanation": "x" }));
+    mock.delay(Duration::from_secs(5));
+
+    let started = std::time::Instant::now();
+    let (status, body) = app.ask("List customers").await;
+    assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
+    assert!(body.contains("took too long"), "{body}");
+    assert!(started.elapsed() < Duration::from_secs(4));
+
+    app.cleanup().await;
+}
+
+#[tokio::test]
+async fn unreachable_provider_is_reported() {
+    // Bind a port, then free it, so nothing is listening there.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let url = Url::parse(&format!("http://127.0.0.1:{port}/v1")).unwrap();
+    let app = TestApp::new("unreachable", Some(url), Duration::from_secs(5)).await;
+    app.connect_shop().await;
+
+    let (status, body) = app.ask("List customers").await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert!(body.contains("Could not reach the AI provider"), "{body}");
+
+    app.cleanup().await;
+}
+
+#[tokio::test]
+async fn questions_are_checked_before_calling_the_provider() {
+    let (app, mock) = TestApp::with_mock("checks").await;
+
+    // Not connected yet.
+    let (status, body) = app.ask("List customers").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(body.contains("Connect a database before asking a question."));
+
+    app.connect_shop().await;
+    let (status, body) = app.ask("   ").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("Please type a question."));
+
+    let (status, body) = app.ask(&"x".repeat(1001)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("too long"));
+
+    assert_eq!(mock.request_count(), 0);
+    app.cleanup().await;
+}
+
+#[tokio::test]
+async fn without_an_api_key_asking_is_disabled() {
+    let app = TestApp::new("no-ai", None, Duration::from_secs(5)).await;
+    app.connect_shop().await;
+
+    let (status, body) = app.get("/").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("AI not configured"));
+    assert!(body.contains("QUERYMIND_AI_API_KEY"));
+    assert!(body.contains("<fieldset disabled>"), "{body}");
+
+    let (status, body) = app.ask("List customers").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(body.contains("AI is not configured"));
+
+    app.cleanup().await;
+}
+
+#[tokio::test]
+async fn ask_form_is_enabled_once_connected() {
+    let (app, _mock) = TestApp::with_mock("enabled").await;
+
+    let (_, body) = app.get("/").await;
+    assert!(body.contains("<fieldset disabled>"));
+    assert!(body.contains("Model: <span class=\"mono\">test-model</span>"));
+
+    app.connect_shop().await;
+    let (_, body) = app.get("/").await;
+    assert!(body.contains(r#"<form class="ask-form" method="post" action="/ask">"#));
+    assert!(body.contains("<fieldset>"), "{body}");
+
+    app.cleanup().await;
+}
+
+#[tokio::test]
+async fn databases_without_tables_are_answered_locally() {
+    let (app, mock) = TestApp::with_mock("empty-db").await;
+    // A real SQLite file whose only table has been dropped again.
+    let pool = writable(&app.base.join("databases/empty.db")).await;
+    for sql in ["CREATE TABLE t (x)", "DROP TABLE t"] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    pool.close().await;
+    let (status, _) = app.post("/connection", "path=empty.db").await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+
+    let (status, body) = app.ask("How many customers?").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("no tables or views"), "{body}");
+    assert_eq!(mock.request_count(), 0);
+
+    app.cleanup().await;
+}
