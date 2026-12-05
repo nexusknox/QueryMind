@@ -5,14 +5,26 @@ use std::sync::Arc;
 use sqlx::SqlitePool;
 use tokio::sync::RwLock;
 
-use super::ConnectionError;
 use super::allowed_dir::AllowedDir;
 use super::sqlite_file::open_read_only;
+use super::{ConnectionError, RefreshError};
+use crate::schema::{self, DatabaseSchema};
 
-/// The connected database: its read-only pool plus display details.
+/// The connected database: its read-only pool, display details and the
+/// schema discovered when it was connected (or last refreshed).
 struct ActiveConnection {
     info: ConnectionInfo,
     pool: SqlitePool,
+    /// Shared via `Arc` so pages and (later) the AI prompt builder can hold
+    /// on to the schema without copying it or keeping the lock.
+    schema: Arc<DatabaseSchema>,
+}
+
+/// Result of a successful schema refresh.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefreshOutcome {
+    Unchanged,
+    Changed,
 }
 
 /// What the UI shows about the current connection. Contains no absolute
@@ -57,12 +69,22 @@ impl ConnectionManager {
         }
     }
 
-    /// Connects to `input` (relative to the databases folder), replacing
-    /// and closing any existing connection. On failure the existing
-    /// connection is left untouched.
+    /// Connects to `input` (relative to the databases folder) and reads its
+    /// schema, replacing and closing any existing connection. On failure
+    /// the existing connection is left untouched.
     pub async fn connect(&self, input: &str) -> Result<ConnectionInfo, ConnectionError> {
         let file = self.allowed.resolve(input).await?;
         let (pool, connected_at) = open_read_only(&file).await?;
+        let schema = match schema::inspect(&pool).await {
+            Ok(schema) => schema,
+            Err(source) => {
+                pool.close().await;
+                return Err(ConnectionError::SchemaUnreadable {
+                    name: file.name,
+                    source,
+                });
+            }
+        };
         let info = ConnectionInfo {
             name: file.name,
             connected_at,
@@ -71,6 +93,7 @@ impl ConnectionManager {
         let new = ActiveConnection {
             info: info.clone(),
             pool,
+            schema: Arc::new(schema),
         };
         // `replace` swaps in the new connection and hands back the old one.
         // The write guard is a temporary, dropped at the end of this
@@ -97,6 +120,62 @@ impl ConnectionManager {
     /// Details of the current connection, if any.
     pub async fn current(&self) -> Option<ConnectionInfo> {
         self.active.read().await.as_ref().map(|c| c.info.clone())
+    }
+
+    /// The current connection together with its schema, read under one
+    /// lock so the two always belong to the same database.
+    pub async fn current_with_schema(&self) -> Option<(ConnectionInfo, Arc<DatabaseSchema>)> {
+        self.active
+            .read()
+            .await
+            .as_ref()
+            .map(|c| (c.info.clone(), Arc::clone(&c.schema)))
+    }
+
+    /// The schema of the connected database, if any.
+    pub async fn schema(&self) -> Option<Arc<DatabaseSchema>> {
+        self.active
+            .read()
+            .await
+            .as_ref()
+            .map(|c| Arc::clone(&c.schema))
+    }
+
+    /// Re-reads the schema of the connected database so that tables or
+    /// columns added since connecting become visible.
+    ///
+    /// The lock is not held while inspecting (that can take a while on a
+    /// large schema). Instead the old schema's `Arc` is remembered, and the
+    /// new one is stored only if the connection still holds that same
+    /// `Arc`, i.e. nobody switched databases in the meantime.
+    pub async fn refresh_schema(&self) -> Result<RefreshOutcome, RefreshError> {
+        let (name, pool, old) = {
+            let guard = self.active.read().await;
+            let active = guard.as_ref().ok_or(RefreshError::NotConnected)?;
+            (
+                active.info.name.clone(),
+                active.pool.clone(),
+                Arc::clone(&active.schema),
+            )
+        };
+
+        let fresh = schema::inspect(&pool)
+            .await
+            .map_err(|source| RefreshError::Inspect { name, source })?;
+        let outcome = if fresh == *old {
+            RefreshOutcome::Unchanged
+        } else {
+            RefreshOutcome::Changed
+        };
+
+        let mut guard = self.active.write().await;
+        match guard.as_mut() {
+            Some(active) if Arc::ptr_eq(&active.schema, &old) => {
+                active.schema = Arc::new(fresh);
+                Ok(outcome)
+            }
+            _ => Err(RefreshError::ConnectionChanged),
+        }
     }
 
     /// A handle to the current read-only pool, if connected. Cloning a
@@ -229,6 +308,75 @@ mod tests {
         assert_eq!(manager.current().await.unwrap().name, "shop.db");
 
         manager.disconnect().await;
+        cleanup(&dir).await;
+    }
+
+    async fn add_table(path: &Path) {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(SqliteConnectOptions::new().filename(path))
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE invoices (id INTEGER PRIMARY KEY, total REAL)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn schema_is_read_on_connect_and_cleared_on_disconnect() {
+        let (manager, dir) = setup("schema").await;
+        create_db(&dir.join("shop.db"), "customers").await;
+        assert!(manager.schema().await.is_none());
+
+        manager.connect("shop.db").await.unwrap();
+        let (info, schema) = manager.current_with_schema().await.unwrap();
+        assert_eq!(info.name, "shop.db");
+        assert_eq!(schema.tables.len(), 1);
+        assert_eq!(schema.tables[0].name, "customers");
+
+        manager.disconnect().await;
+        assert!(manager.schema().await.is_none());
+        cleanup(&dir).await;
+    }
+
+    #[tokio::test]
+    async fn refresh_detects_schema_changes() {
+        let (manager, dir) = setup("refresh").await;
+        let path = dir.join("shop.db");
+        create_db(&path, "customers").await;
+        manager.connect("shop.db").await.unwrap();
+
+        assert_eq!(
+            manager.refresh_schema().await.unwrap(),
+            RefreshOutcome::Unchanged
+        );
+
+        // Another program changes the database while we're connected.
+        add_table(&path).await;
+        // The cached schema doesn't change by itself...
+        assert!(manager.schema().await.unwrap().table("invoices").is_none());
+        // ...until it is refreshed.
+        assert_eq!(
+            manager.refresh_schema().await.unwrap(),
+            RefreshOutcome::Changed
+        );
+        let schema = manager.schema().await.unwrap();
+        let invoices = schema.table("invoices").unwrap();
+        assert_eq!(invoices.columns.len(), 2);
+
+        manager.disconnect().await;
+        cleanup(&dir).await;
+    }
+
+    #[tokio::test]
+    async fn refresh_without_connection_fails() {
+        let (manager, dir) = setup("refresh-none").await;
+        assert!(matches!(
+            manager.refresh_schema().await,
+            Err(RefreshError::NotConnected)
+        ));
         cleanup(&dir).await;
     }
 

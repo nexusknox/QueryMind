@@ -39,12 +39,36 @@ pub enum ConnectionError {
         #[source]
         source: sqlx::Error,
     },
+    #[error("The structure of \"{name}\" could not be read.")]
+    SchemaUnreadable {
+        name: String,
+        #[source]
+        source: sqlx::Error,
+    },
     #[error("Could not read \"{name}\".")]
     Io {
         name: String,
         #[source]
         source: io::Error,
     },
+}
+
+/// Reasons the schema of the connected database could not be refreshed.
+/// As with [`ConnectionError`], the `Display` text is safe to show.
+#[derive(Debug, thiserror::Error)]
+pub enum RefreshError {
+    #[error("No database is connected.")]
+    NotConnected,
+    #[error(
+        "The structure of \"{name}\" could not be read. The file may have been moved or damaged."
+    )]
+    Inspect {
+        name: String,
+        #[source]
+        source: sqlx::Error,
+    },
+    #[error("The database was switched while its schema was being refreshed. Please try again.")]
+    ConnectionChanged,
 }
 
 impl ConnectionError {

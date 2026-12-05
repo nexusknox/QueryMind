@@ -67,7 +67,8 @@ fn status_for(err: &ConnectionError) -> StatusCode {
         ConnectionError::EmptyPath
         | ConnectionError::NotAFile(_)
         | ConnectionError::NotSqlite(_)
-        | ConnectionError::Unreadable { .. } => StatusCode::UNPROCESSABLE_ENTITY,
+        | ConnectionError::Unreadable { .. }
+        | ConnectionError::SchemaUnreadable { .. } => StatusCode::UNPROCESSABLE_ENTITY,
         ConnectionError::Io { .. } => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
