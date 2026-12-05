@@ -6,6 +6,7 @@ pub mod config;
 pub mod connections;
 pub mod error;
 pub mod handlers;
+pub mod query;
 pub mod schema;
 pub mod sql_generation;
 
