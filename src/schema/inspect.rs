@@ -11,7 +11,7 @@
 
 use sqlx::{SqliteConnection, SqlitePool};
 
-use super::{Column, DatabaseSchema, TableKind, TableSchema};
+use super::{Column, DatabaseSchema, ForeignKey, Index, IndexOrigin, TableKind, TableSchema};
 
 /// Tables and views, skipping SQLite's own `sqlite_*` tables.
 const LIST_TABLES: &str = r"
@@ -25,6 +25,24 @@ const LIST_COLUMNS: &str = r#"
     SELECT name, type, "notnull", dflt_value, pk
     FROM pragma_table_info(?)
     ORDER BY cid"#;
+
+/// One row per column of each constraint; `id` groups the rows of a
+/// multi-column key. `table`, `from` and `to` are keywords, hence quoted.
+const LIST_FOREIGN_KEYS: &str = r#"
+    SELECT id, "table", "from", "to", on_update, on_delete
+    FROM pragma_foreign_key_list(?)
+    ORDER BY id, seq"#;
+
+const LIST_INDEXES: &str = r#"
+    SELECT name, "unique", origin, partial
+    FROM pragma_index_list(?)
+    ORDER BY name COLLATE NOCASE"#;
+
+/// `name` is NULL for expression parts of an index.
+const LIST_INDEX_COLUMNS: &str = "
+    SELECT name
+    FROM pragma_index_info(?)
+    ORDER BY seqno";
 
 /// Reads the full schema of the database behind `pool`.
 ///
@@ -45,18 +63,23 @@ pub async fn inspect(pool: &SqlitePool) -> Result<DatabaseSchema, sqlx::Error> {
 
     // Nothing was changed; rolling back just ends the read transaction.
     tx.rollback().await?;
-    Ok(DatabaseSchema { tables })
+
+    let mut schema = DatabaseSchema { tables };
+    fill_implicit_references(&mut schema);
+    Ok(schema)
 }
 
 /// Describes one table. A failure here (e.g. a virtual table whose module
 /// this SQLite build lacks) marks just that table instead of failing the
 /// whole inspection.
 async fn inspect_table(conn: &mut SqliteConnection, name: String, kind: TableKind) -> TableSchema {
-    match columns(conn, &name).await {
-        Ok(columns) => TableSchema {
+    match describe(conn, &name).await {
+        Ok((columns, foreign_keys, indexes)) => TableSchema {
             name,
             kind,
             columns,
+            foreign_keys,
+            indexes,
             inspect_failed: false,
         },
         Err(err) => {
@@ -65,10 +88,22 @@ async fn inspect_table(conn: &mut SqliteConnection, name: String, kind: TableKin
                 name,
                 kind,
                 columns: Vec::new(),
+                foreign_keys: Vec::new(),
+                indexes: Vec::new(),
                 inspect_failed: true,
             }
         }
     }
+}
+
+type Description = (Vec<Column>, Vec<ForeignKey>, Vec<Index>);
+
+async fn describe(conn: &mut SqliteConnection, table: &str) -> Result<Description, sqlx::Error> {
+    Ok((
+        columns(conn, table).await?,
+        foreign_keys(conn, table).await?,
+        indexes(conn, table).await?,
+    ))
 }
 
 async fn columns(conn: &mut SqliteConnection, table: &str) -> Result<Vec<Column>, sqlx::Error> {
@@ -87,6 +122,90 @@ async fn columns(conn: &mut SqliteConnection, table: &str) -> Result<Vec<Column>
             primary_key: u32::try_from(pk).ok().filter(|&p| p > 0),
         })
         .collect())
+}
+
+async fn foreign_keys(
+    conn: &mut SqliteConnection,
+    table: &str,
+) -> Result<Vec<ForeignKey>, sqlx::Error> {
+    type Row = (i64, String, String, Option<String>, String, String);
+    let rows: Vec<Row> = sqlx::query_as(LIST_FOREIGN_KEYS)
+        .bind(table)
+        .fetch_all(&mut *conn)
+        .await?;
+
+    // Rows arrive ordered by constraint id, so a new id starts a new key.
+    let mut keys: Vec<(i64, ForeignKey)> = Vec::new();
+    for (id, to_table, from, to, on_update, on_delete) in rows {
+        match keys.last_mut() {
+            Some((last_id, key)) if *last_id == id => {
+                key.from_columns.push(from);
+                key.to_columns.extend(to);
+            }
+            _ => keys.push((
+                id,
+                ForeignKey {
+                    from_columns: vec![from],
+                    to_table,
+                    to_columns: to.into_iter().collect(),
+                    on_update,
+                    on_delete,
+                },
+            )),
+        }
+    }
+    Ok(keys.into_iter().map(|(_, key)| key).collect())
+}
+
+async fn indexes(conn: &mut SqliteConnection, table: &str) -> Result<Vec<Index>, sqlx::Error> {
+    let rows: Vec<(String, i64, String, i64)> = sqlx::query_as(LIST_INDEXES)
+        .bind(table)
+        .fetch_all(&mut *conn)
+        .await?;
+
+    let mut indexes = Vec::with_capacity(rows.len());
+    for (name, unique, origin, partial) in rows {
+        let columns: Vec<Option<String>> = sqlx::query_scalar(LIST_INDEX_COLUMNS)
+            .bind(&name)
+            .fetch_all(&mut *conn)
+            .await?;
+        indexes.push(Index {
+            name,
+            columns,
+            unique: unique != 0,
+            origin: match origin.as_str() {
+                "u" => IndexOrigin::Unique,
+                "pk" => IndexOrigin::PrimaryKey,
+                _ => IndexOrigin::Created,
+            },
+            partial: partial != 0,
+        });
+    }
+    Ok(indexes)
+}
+
+/// `REFERENCES customers` with no column list means "customers' primary
+/// key". SQLite reports no target columns for those, so they are looked
+/// up from the parent table once every table has been read.
+fn fill_implicit_references(schema: &mut DatabaseSchema) {
+    let mut fills = Vec::new();
+    for (t, table) in schema.tables.iter().enumerate() {
+        for (k, key) in table.foreign_keys.iter().enumerate() {
+            if key.to_columns.is_empty()
+                && let Some(parent) = schema.table(&key.to_table)
+            {
+                let columns: Vec<String> = parent
+                    .primary_key()
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect();
+                fills.push((t, k, columns));
+            }
+        }
+    }
+    for (t, k, columns) in fills {
+        schema.tables[t].foreign_keys[k].to_columns = columns;
+    }
 }
 
 fn table_kind(kind: &str, sql: &str) -> TableKind {
@@ -164,7 +283,10 @@ pub(crate) mod tests {
                 ("notes", "", false),
             ]
         );
-        assert_eq!(customers.columns[2].default_value.as_deref(), Some("'active'"));
+        assert_eq!(
+            customers.columns[2].default_value.as_deref(),
+            Some("'active'")
+        );
         assert_eq!(customers.primary_key(), ["id"]);
     }
 
@@ -216,6 +338,118 @@ pub(crate) mod tests {
         assert!(schema.table("safe").is_some());
     }
 
+    #[tokio::test]
+    async fn reads_foreign_keys_and_relationships() {
+        let pool = memory_db(&[
+            "CREATE TABLE customers (id INTEGER PRIMARY KEY, email TEXT UNIQUE)",
+            "CREATE TABLE products (sku TEXT, region TEXT, PRIMARY KEY (sku, region))",
+            "CREATE TABLE orders (
+                id INTEGER PRIMARY KEY,
+                customer_id INTEGER REFERENCES customers ON DELETE CASCADE,
+                sku TEXT,
+                region TEXT,
+                FOREIGN KEY (sku, region) REFERENCES products (sku, region)
+            )",
+            "CREATE TABLE notes (order_ref INTEGER REFERENCES missing_table (id))",
+        ])
+        .await;
+        let schema = inspect(&pool).await.unwrap();
+        let orders = schema.table("orders").unwrap();
+
+        assert_eq!(orders.foreign_keys.len(), 2);
+        let to_customers = orders
+            .foreign_keys
+            .iter()
+            .find(|k| k.to_table == "customers")
+            .unwrap();
+        assert_eq!(to_customers.from_columns, ["customer_id"]);
+        // No column list in the DDL: resolved to the parent's primary key.
+        assert_eq!(to_customers.to_columns, ["id"]);
+        assert_eq!(to_customers.on_delete, "CASCADE");
+
+        let to_products = orders
+            .foreign_keys
+            .iter()
+            .find(|k| k.to_table == "products")
+            .unwrap();
+        assert_eq!(to_products.from_columns, ["sku", "region"]);
+        assert_eq!(to_products.to_columns, ["sku", "region"]);
+
+        let relationships = schema.relationships();
+        assert_eq!(relationships.len(), 3);
+        let dangling = relationships
+            .iter()
+            .find(|r| r.from_table == "notes")
+            .unwrap();
+        assert!(!dangling.target_exists);
+        assert!(
+            relationships
+                .iter()
+                .filter(|r| r.from_table == "orders")
+                .all(|r| r.target_exists)
+        );
+
+        let referencing: Vec<_> = schema
+            .referenced_by("Customers")
+            .iter()
+            .map(|r| r.from_table)
+            .collect();
+        assert_eq!(referencing, ["orders"]);
+    }
+
+    #[tokio::test]
+    async fn reads_indexes() {
+        let pool = memory_db(&[
+            "CREATE TABLE users (
+                id INTEGER PRIMARY KEY,
+                email TEXT UNIQUE,
+                last_name TEXT,
+                first_name TEXT,
+                active INTEGER
+            )",
+            "CREATE INDEX users_by_name ON users (last_name, first_name)",
+            "CREATE INDEX users_lower_email ON users (lower(email)) WHERE active = 1",
+            "CREATE TABLE tags (name TEXT PRIMARY KEY)",
+        ])
+        .await;
+        let schema = inspect(&pool).await.unwrap();
+        let users = schema.table("users").unwrap();
+
+        let by_name = users
+            .indexes
+            .iter()
+            .find(|i| i.name == "users_by_name")
+            .unwrap();
+        assert_eq!(
+            by_name.columns,
+            [Some("last_name".to_owned()), Some("first_name".to_owned())]
+        );
+        assert!(!by_name.unique);
+        assert_eq!(by_name.origin, IndexOrigin::Created);
+
+        let expression = users
+            .indexes
+            .iter()
+            .find(|i| i.name == "users_lower_email")
+            .unwrap();
+        assert_eq!(expression.columns, [None]);
+        assert!(expression.partial);
+
+        let unique = users
+            .indexes
+            .iter()
+            .find(|i| i.origin == IndexOrigin::Unique)
+            .unwrap();
+        assert!(unique.unique);
+        assert_eq!(unique.columns, [Some("email".to_owned())]);
+
+        // A TEXT primary key gets an automatic index; INTEGER PRIMARY KEY
+        // (an alias for the rowid) does not.
+        let tags = schema.table("tags").unwrap();
+        assert_eq!(tags.indexes[0].origin, IndexOrigin::PrimaryKey);
+        assert_eq!(users.indexes.len(), 3);
+    }
+
     #[test]
     fn recognises_virtual_tables() {
         assert_eq!(
@@ -223,7 +457,10 @@ pub(crate) mod tests {
             TableKind::Virtual
         );
         assert_eq!(table_kind("table", "CREATE TABLE t (id)"), TableKind::Table);
-        assert_eq!(table_kind("view", "CREATE VIEW v AS SELECT 1"), TableKind::View);
+        assert_eq!(
+            table_kind("view", "CREATE VIEW v AS SELECT 1"),
+            TableKind::View
+        );
         assert_eq!(table_kind("table", ""), TableKind::Table);
     }
 }
