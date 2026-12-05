@@ -1,5 +1,6 @@
 //! QueryMind: ask questions about a SQLite database in plain English.
 
+pub mod ai;
 pub mod app_db;
 pub mod config;
 pub mod connections;
