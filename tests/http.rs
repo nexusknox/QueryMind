@@ -19,6 +19,7 @@ async fn test_app(name: &str) -> (Router, PathBuf) {
     let state = AppState {
         app_db: pool,
         connections: ConnectionManager::new(allowed),
+        ai: None,
     };
     let static_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("static");
     (handlers::router(state, &static_dir), dir)

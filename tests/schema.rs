@@ -32,6 +32,7 @@ impl TestApp {
         let state = AppState {
             app_db: app_db.clone(),
             connections: connections.clone(),
+            ai: None,
         };
         let static_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("static");
         Self {

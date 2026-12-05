@@ -9,8 +9,11 @@ pub mod handlers;
 pub mod schema;
 pub mod sql_generation;
 
+use std::sync::Arc;
+
 use sqlx::SqlitePool;
 
+use crate::ai::AiClient;
 use crate::connections::manager::ConnectionManager;
 
 /// Shared state handed to every request handler.
@@ -25,4 +28,7 @@ pub struct AppState {
     /// The user's connected database (read-only), if any. Kept separate
     /// from `app_db` so the two can never be confused.
     pub connections: ConnectionManager,
+    /// The language model client, or `None` when no API key is configured.
+    /// The app still runs without it; asking questions is then disabled.
+    pub ai: Option<Arc<AiClient>>,
 }
