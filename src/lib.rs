@@ -7,6 +7,7 @@ pub mod connections;
 pub mod error;
 pub mod handlers;
 pub mod schema;
+pub mod sql_generation;
 
 use sqlx::SqlitePool;
 
