@@ -2,17 +2,16 @@
 
 QueryMind is a natural-language assistant for SQLite databases, written in
 Rust. Connect a database, ask a question in plain English, and QueryMind
-reads the database's structure and proposes the SQL query that answers it,
-with an explanation.
+writes the SQL query that answers it, checks that the query is safe and
+read-only, runs it and shows the results.
 
 It is built with Axum, SQLx and Askama and works with any OpenAI-compatible
 AI provider, including OpenAI or a locally hosted model.
 
-> **Status:** in development. Connecting databases, browsing their schema
-> and generating SQL from questions work today. The proposed SQL is **shown
-> but not run yet** — validating and running queries, result tables,
-> follow-up questions and query history are planned. QueryMind has no login
-> yet, so run it only on your own machine.
+> **Status:** in development. Connecting databases, browsing their schema,
+> turning questions into SQL and safely running that SQL work today. Richer
+> result views, follow-up questions and query history are planned.
+> QueryMind has no login yet, so run it only on your own machine.
 
 ## Features
 
@@ -21,9 +20,14 @@ AI provider, including OpenAI or a locally hosted model.
 - **Schema browser** — tables, views, columns, types, primary and foreign
   keys, indexes and relationships between tables, with a *Refresh schema*
   button for when the file changes.
-- **Questions to SQL** — ask in plain English and get a proposed SQL query
-  with an explanation. If the question is ambiguous, QueryMind asks you to
-  clarify; if the database can't answer it, it says so.
+- **Questions to answers** — ask in plain English and get the SQL query,
+  an explanation and the results in a table. If the question is ambiguous,
+  QueryMind asks you to clarify; if the database can't answer it, it says so.
+- **Strictly read-only** — every generated query is checked before it runs,
+  and anything other than a single `SELECT` is rejected with an explanation
+  (see [How queries are kept safe](#how-queries-are-kept-safe)).
+- **Resource limits** — queries are stopped after a time limit, and results
+  are capped by row count and total size.
 - **Privacy** — the AI model only receives the database structure (table and
   column names, types and keys). It never sees your data or file paths.
 - **API key protection** — the key is never logged and is only ever sent to
@@ -68,15 +72,47 @@ QueryMind's own data is stored in `data/querymind.db`, created automatically.
    between tables. If you change the database from another program, press
    *Refresh schema*.
 3. **Ask a question:** type something like *"Which five customers spent the
-   most last month?"* and press *Ask*. QueryMind shows:
-   - the proposed SQL query and an explanation of how it answers the
-     question, or
-   - a clarifying question if yours was ambiguous, or
-   - an explanation of why the database can't answer it.
+   most last month?"* and press *Ask*. QueryMind shows one of:
+   - the generated SQL, an explanation, and the **result table** with the
+     number of rows and how long the query took;
+   - **Query rejected** if the SQL was not a single read-only `SELECT` over
+     tables in the database — it is never run, and the reason is shown;
+   - **The query could not be completed** if it ran too long, built a value
+     over the size limit, or SQLite reported an error (e.g. a misspelt
+     column);
+   - a clarifying question if yours was ambiguous, or an explanation of why
+     the database can't answer it.
+
+   If a result has more rows than the limit, the first rows are shown with a
+   note; add "top 10" or similar to your question to narrow it.
 4. **Switch or disconnect** with the controls at the top of the page.
 
-The generated SQL is not checked or run in this version. Review it before
-running it yourself, for example with the `sqlite3` command-line tool.
+## How queries are kept safe
+
+The AI model never touches the database: it only receives the schema and
+returns proposed SQL. QueryMind then runs every query through the same
+pipeline, and each layer works on its own:
+
+1. **SQL parser.** The SQL is parsed with a real SQLite-dialect parser
+   (`sqlparser`). It must be exactly one statement, and that statement must
+   be a `SELECT` (optionally with `WITH` and `UNION`). `INSERT`, `UPDATE`,
+   `DELETE`, `REPLACE`, `CREATE`, `DROP`, `ALTER`, `ATTACH`, `DETACH`,
+   `PRAGMA`, `VACUUM`, transactions and multiple statements are rejected.
+   Every table must exist in the connected database; table-valued functions
+   such as `pragma_table_info()` and functions such as `load_extension()`
+   are refused.
+2. **SQLite authorizer.** The query runs on a connection where SQLite
+   itself is told to deny any action other than reading tables and calling
+   ordinary functions. If the parser ever missed something, SQLite refuses
+   to compile the statement.
+3. **Read-only connection.** The database file is opened read-only with
+   SQLite's `query_only` setting, so SQLite cannot write to it.
+4. **Limits.** A query is interrupted when it exceeds the time limit;
+   results stop at the row and size limits; and SQLite refuses to build any
+   single value larger than the size limit.
+
+Rejected queries and errors are explained on the page. Error messages never
+include file paths.
 
 ## Configuration
 
@@ -88,6 +124,9 @@ All settings are environment variables and are optional.
 | `QUERYMIND_AI_BASE_URL`     | `https://api.openai.com/v1` | OpenAI-compatible API address                   |
 | `QUERYMIND_AI_MODEL`        | `gpt-4.1-mini`              | Model name                                      |
 | `QUERYMIND_AI_TIMEOUT_SECS` | `30`                        | Time limit for each AI request (1–300)          |
+| `QUERYMIND_QUERY_TIMEOUT_SECS` | `5`                      | Time limit for running one query (1–60)         |
+| `QUERYMIND_MAX_ROWS`        | `500`                       | Rows shown before a result is cut off (1–10000) |
+| `QUERYMIND_MAX_RESULT_KB`   | `1024`                      | Result size limit in KB (16–16384)              |
 | `QUERYMIND_DATABASES_DIR`   | `databases`                 | Folder of databases you can connect to          |
 | `QUERYMIND_BIND_ADDR`       | `127.0.0.1:4000`            | Address and port to listen on                   |
 | `QUERYMIND_DATABASE_PATH`   | `data/querymind.db`         | QueryMind's own database                        |
@@ -119,6 +158,7 @@ src/
   schema/       reads tables, columns, keys and relationships
   ai.rs         OpenAI-compatible API client
   sql_generation.rs  prompt building and checking the model's reply
+  query/        SQL validation, the SQLite authorizer and limited execution
   handlers/     routes and request handlers
 templates/      Askama HTML templates
 static/         CSS
