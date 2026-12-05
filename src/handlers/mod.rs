@@ -7,6 +7,7 @@
 mod ask;
 mod connection;
 mod home;
+mod query_view;
 mod schema;
 
 use std::path::Path;

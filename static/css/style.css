@@ -246,3 +246,13 @@ textarea { resize: vertical; }
 }
 .explanation, .clarification { overflow-wrap: anywhere; }
 .clarification { font-weight: 600; }
+
+/* Query results */
+.alert p { margin: 4px 0 0; overflow-wrap: anywhere; }
+.table-scroll { overflow-x: auto; border: 1px solid var(--border); border-radius: 6px; max-height: 60vh; }
+.result-table { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
+.result-table th, .result-table td { padding: 6px 10px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; max-width: 40ch; overflow-wrap: anywhere; }
+.result-table th { position: sticky; top: 0; background: var(--surface, #fff); font-weight: 600; white-space: nowrap; }
+.result-table td.number { text-align: right; font-variant-numeric: tabular-nums; }
+.result-table td.null { color: var(--muted); font-style: italic; }
+.result-table tbody tr:last-child td { border-bottom: 0; }

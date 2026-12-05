@@ -6,6 +6,7 @@ use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 use serde::Deserialize;
 
+use super::query_view::QueryOutcome;
 use super::schema::SchemaView;
 use crate::AppState;
 use crate::connections::manager::ConnectionInfo;
@@ -35,10 +36,12 @@ struct HomeTemplate {
     ask_error: Option<String>,
 }
 
-/// A question and what the model proposed for it.
+/// A question, what the model proposed for it and, for SQL proposals,
+/// what happened when the SQL was validated and run.
 pub(super) struct Answer {
     pub question: String,
     pub proposal: Proposal,
+    pub outcome: Option<QueryOutcome>,
 }
 
 /// One entry in the "available databases" list.

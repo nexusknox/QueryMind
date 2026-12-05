@@ -204,7 +204,42 @@
     {% if !explanation.is_empty() %}
     <p class="explanation">{{ explanation }}</p>
     {% endif %}
-    <p class="notice">This SQL was proposed by the AI model and has <strong>not been checked or run</strong>. Query validation and execution are added in the next stage.</p>
+    {% if let Some(outcome) = answer.outcome %}
+    {% match outcome %}
+    {% when QueryOutcome::Ran with (result) %}
+    <h3>Result</h3>
+    <p class="muted small">{{ result.rows.len() }} row{% if result.rows.len() != 1 %}s{% endif %} &middot; {{ result.elapsed_ms }} ms &middot; checked as a read-only query before running</p>
+    {% if let Some(note) = result.truncated %}
+    <p class="notice">{{ note }}</p>
+    {% endif %}
+    {% if result.rows.is_empty() %}
+    <p class="muted">The query ran but returned no rows.</p>
+    {% endif %}
+    <div class="table-scroll">
+      <table class="result-table">
+        <thead>
+          <tr>{% for column in result.columns %}<th scope="col">{{ column }}</th>{% endfor %}</tr>
+        </thead>
+        <tbody>
+          {% for row in result.rows %}
+          <tr>{% for cell in row %}<td class="{% if cell.is_null %}null{% endif %}{% if cell.is_number %} number{% endif %}">{{ cell.text }}</td>{% endfor %}</tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% when QueryOutcome::Rejected with (message) %}
+    <div class="alert query-rejected" role="alert">
+      <strong>Query rejected — it was not run.</strong>
+      <p>{{ message }}</p>
+    </div>
+    <p class="muted small">QueryMind only runs single, read-only SELECT queries over tables in the connected database. Try rephrasing the question.</p>
+    {% when QueryOutcome::Failed with (message) %}
+    <div class="alert query-failed" role="alert">
+      <strong>The query could not be completed.</strong>
+      <p>{{ message }}</p>
+    </div>
+    {% endmatch %}
+    {% endif %}
     {% when Proposal::Clarification with { question, explanation } %}
     <h3>The question needs clarifying</h3>
     <p class="clarification">{{ question }}</p>
@@ -219,7 +254,7 @@
   </div>
   {% else %}
   <div class="results-empty">
-    <p class="muted">No results yet. Connect a database and ask a question to see the generated SQL here.</p>
+    <p class="muted">No results yet. Connect a database and ask a question to see the generated SQL and its results here.</p>
   </div>
   {% endif %}
 </section>

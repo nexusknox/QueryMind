@@ -1,9 +1,10 @@
 //! Asking a question about the connected database.
 //!
-//! The handler only gathers what's needed (the question, the current
-//! schema and the AI client), calls `crate::sql_generation`, and shows the
-//! outcome. The proposed SQL is displayed but not run: validation and
-//! execution are a separate step added later.
+//! The handler only gathers what's needed (the question, the connected
+//! database's pool and schema, and the AI client), calls
+//! `crate::sql_generation` for a proposal and, if it is SQL, hands it to
+//! `crate::query::run`, the one validate-then-execute pipeline. No SQL is
+//! inspected or run here.
 
 use axum::Form;
 use axum::extract::State;
@@ -12,10 +13,12 @@ use axum::response::Response;
 use serde::Deserialize;
 
 use super::home::{self, Answer, HomeView};
+use super::query_view::QueryOutcome;
 use crate::AppState;
 use crate::ai::AiError;
 use crate::error::AppError;
-use crate::sql_generation::{self, GenerationError};
+use crate::query::{self, ExecutionError, QueryError};
+use crate::sql_generation::{self, GenerationError, Proposal};
 
 #[derive(Deserialize)]
 pub struct AskForm {
@@ -27,15 +30,12 @@ pub async fn ask(
     State(state): State<AppState>,
     Form(form): Form<AskForm>,
 ) -> Result<Response, AppError> {
-    let outcome = propose(&state, &form.question).await;
+    let outcome = answer(&state, &form.question).await;
     let (status, view) = match outcome {
-        Ok(proposal) => (
-            StatusCode::OK,
+        Ok((status, answer)) => (
+            status,
             HomeView {
-                answer: Some(Answer {
-                    question: form.question.trim().to_owned(),
-                    proposal,
-                }),
+                answer: Some(answer),
                 ..HomeView::default()
             },
         ),
@@ -59,15 +59,18 @@ pub async fn ask(
     .await
 }
 
-/// Runs the question through SQL generation, turning every failure into
-/// a status code and a message that is safe to show.
-async fn propose(
+/// Runs the question through SQL generation and, for SQL proposals, the
+/// validation and execution pipeline. Every failure becomes a status code
+/// and a message that is safe to show.
+async fn answer(
     state: &AppState,
     question: &str,
-) -> Result<sql_generation::Proposal, (StatusCode, String)> {
+) -> Result<(StatusCode, Answer), (StatusCode, String)> {
     let question = sql_generation::clean_question(question)
         .map_err(|err| (StatusCode::BAD_REQUEST, err.user_message().to_owned()))?;
-    let Some(schema) = state.connections.schema().await else {
+    // Pool and schema come from one read of the connection, so the query
+    // is validated against the schema of the database it runs on.
+    let Some((pool, schema)) = state.connections.pool_with_schema().await else {
         return Err((
             StatusCode::CONFLICT,
             "Connect a database before asking a question.".to_owned(),
@@ -87,12 +90,53 @@ async fn propose(
         model = client.model(),
         "generating SQL"
     );
-    match sql_generation::generate(client, &schema, question).await {
-        Ok(proposal) => Ok(proposal),
+    let proposal = match sql_generation::generate(client, &schema, question).await {
+        Ok(proposal) => proposal,
         Err(err) => {
             tracing::warn!(error = %err, "SQL generation failed");
-            Err((status_for(&err), err.user_message().to_owned()))
+            return Err((status_for(&err), err.user_message().to_owned()));
         }
+    };
+
+    let (status, outcome) = match &proposal {
+        Proposal::Sql { sql, .. } => {
+            let result = query::run(&pool, &schema, sql, &state.query_limits).await;
+            let status = match &result {
+                Ok(result) => {
+                    tracing::info!(
+                        rows = result.rows.len(),
+                        truncated = result.truncated.is_some(),
+                        elapsed_ms = result.elapsed.as_millis() as u64,
+                        "query ran"
+                    );
+                    StatusCode::OK
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "query not run");
+                    query_status(err)
+                }
+            };
+            (status, Some(QueryOutcome::from_result(result)))
+        }
+        Proposal::Clarification { .. } | Proposal::CannotAnswer { .. } => (StatusCode::OK, None),
+    };
+
+    Ok((
+        status,
+        Answer {
+            question: question.to_owned(),
+            proposal,
+            outcome,
+        },
+    ))
+}
+
+fn query_status(err: &QueryError) -> StatusCode {
+    match err {
+        QueryError::Rejected(_) => StatusCode::UNPROCESSABLE_ENTITY,
+        QueryError::Failed(ExecutionError::Timeout(_)) => StatusCode::GATEWAY_TIMEOUT,
+        QueryError::Failed(ExecutionError::Connection(_)) => StatusCode::SERVICE_UNAVAILABLE,
+        QueryError::Failed(_) => StatusCode::UNPROCESSABLE_ENTITY,
     }
 }
 

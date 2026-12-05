@@ -137,6 +137,15 @@ impl TestApp {
     /// An app with the AI client pointed at `ai_url` (or no AI at all),
     /// and a `shop.db` database available to connect.
     async fn new(name: &str, ai_url: Option<Url>, timeout: Duration) -> Self {
+        Self::with_limits(name, ai_url, timeout, QueryLimits::default()).await
+    }
+
+    async fn with_limits(
+        name: &str,
+        ai_url: Option<Url>,
+        timeout: Duration,
+        query_limits: QueryLimits,
+    ) -> Self {
         let base =
             std::env::temp_dir().join(format!("querymind-ask-{}-{name}", std::process::id()));
         let _ = tokio::fs::remove_dir_all(&base).await;
@@ -158,7 +167,7 @@ impl TestApp {
             app_db: app_db.clone(),
             connections: connections.clone(),
             ai,
-            query_limits: QueryLimits::default(),
+            query_limits,
         };
         let static_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("static");
         Self {
@@ -263,7 +272,7 @@ async fn create_shop(path: &Path) {
 }
 
 #[tokio::test]
-async fn proposed_sql_is_shown_but_not_run() {
+async fn proposed_sql_is_validated_and_run() {
     let (app, mock) = TestApp::with_mock("sql").await;
     app.connect_shop().await;
     mock.model_says(json!({
@@ -284,7 +293,18 @@ async fn proposed_sql_is_shown_but_not_run() {
             || body.contains("Adds up each customer&#x27;s orders"),
         "{body}"
     );
-    assert!(body.contains("not been checked or run"));
+    // The query ran and its rows are shown, biggest spender first.
+    assert!(body.contains("<h3>Result</h3>"), "{body}");
+    assert!(body.contains("2 rows"), "{body}");
+    assert!(body.contains(r#"<th scope="col">spent</th>"#), "{body}");
+    let grace = body.find("<td class=\"\">Grace</td>").expect("Grace row");
+    let ada = body.find("<td class=\"\">Ada</td>").expect("Ada row");
+    assert!(grace < ada, "rows out of order");
+    assert!(
+        body.contains(r#"<td class=" number">99</td>"#)
+            || body.contains(r#"<td class=" number">99.0</td>"#),
+        "{body}"
+    );
     // The question stays in the box for editing.
     assert!(body.contains(">Show me the five customers who have spent the most money.</textarea>"));
 
@@ -335,9 +355,11 @@ async fn destructive_sql_from_the_model_is_never_executed() {
     }));
 
     let (status, body) = app.ask("Remove all customers").await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(body.contains("DELETE FROM customers"));
-    assert!(body.contains("not been checked or run"));
+    assert!(body.contains("Query rejected"), "{body}");
+    assert!(body.contains("a DELETE statement"), "{body}");
+    assert!(!body.contains("<h3>Result</h3>"), "{body}");
     assert_eq!(app.customer_count().await, 2);
 
     app.cleanup().await;

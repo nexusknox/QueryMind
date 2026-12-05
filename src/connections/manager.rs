@@ -178,6 +178,17 @@ impl ConnectionManager {
         }
     }
 
+    /// The current read-only pool together with its schema, read under one
+    /// lock so a query is always validated against the schema of the
+    /// database it will run on.
+    pub async fn pool_with_schema(&self) -> Option<(SqlitePool, Arc<DatabaseSchema>)> {
+        self.active
+            .read()
+            .await
+            .as_ref()
+            .map(|c| (c.pool.clone(), Arc::clone(&c.schema)))
+    }
+
     /// A handle to the current read-only pool, if connected. Cloning a
     /// pool is cheap; it shares the same underlying connections.
     pub async fn pool(&self) -> Option<SqlitePool> {
