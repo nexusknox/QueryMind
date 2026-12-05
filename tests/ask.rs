@@ -184,6 +184,13 @@ impl TestApp {
         (app, mock)
     }
 
+    /// Like `with_mock`, with custom query limits.
+    async fn with_mock_limits(name: &str, limits: QueryLimits) -> (Self, MockProvider) {
+        let (mock, url) = MockProvider::start().await;
+        let app = Self::with_limits(name, Some(url), Duration::from_secs(10), limits).await;
+        (app, mock)
+    }
+
     async fn send(&self, request: Request<Body>) -> (StatusCode, String) {
         let response = self.router.clone().oneshot(request).await.unwrap();
         let status = response.status();
@@ -361,6 +368,141 @@ async fn destructive_sql_from_the_model_is_never_executed() {
     assert!(body.contains("a DELETE statement"), "{body}");
     assert!(!body.contains("<h3>Result</h3>"), "{body}");
     assert_eq!(app.customer_count().await, 2);
+
+    app.cleanup().await;
+}
+
+/// Asks with the model replying `sql` and returns status and page.
+async fn ask_with_sql(app: &TestApp, mock: &MockProvider, sql: &str) -> (StatusCode, String) {
+    mock.model_says(json!({ "status": "sql", "sql": sql, "explanation": "Test query." }));
+    app.ask("test question").await
+}
+
+#[tokio::test]
+async fn write_and_admin_queries_are_rejected_and_change_nothing() {
+    let (app, mock) = TestApp::with_mock("writes").await;
+    app.connect_shop().await;
+
+    for sql in [
+        "INSERT INTO customers (name) VALUES ('Mallory')",
+        "UPDATE customers SET name = 'x'",
+        "DROP TABLE customers",
+        "ALTER TABLE customers RENAME TO c2",
+        "CREATE TABLE x (y)",
+        "REPLACE INTO customers (id, name) VALUES (1, 'x')",
+        "ATTACH DATABASE 'other.db' AS other",
+        "DETACH DATABASE main",
+        "PRAGMA query_only = OFF",
+        "VACUUM",
+        "WITH gone AS (SELECT 1) DELETE FROM customers",
+        "SELECT * FROM pragma_table_info('customers')",
+        "SELECT load_extension('evil')",
+    ] {
+        let (status, body) = ask_with_sql(&app, &mock, sql).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{sql}");
+        assert!(body.contains("Query rejected"), "{sql}: {body}");
+    }
+    assert_eq!(app.customer_count().await, 2);
+
+    app.cleanup().await;
+}
+
+#[tokio::test]
+async fn multiple_statements_are_rejected() {
+    let (app, mock) = TestApp::with_mock("multi").await;
+    app.connect_shop().await;
+
+    for sql in [
+        "SELECT * FROM customers; DELETE FROM customers",
+        "SELECT 1; SELECT 2",
+        "SELECT name FROM customers;DROP TABLE customers;--",
+    ] {
+        let (status, body) = ask_with_sql(&app, &mock, sql).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{sql}");
+        assert!(body.contains("Only one SQL statement"), "{sql}: {body}");
+    }
+    assert_eq!(app.customer_count().await, 2);
+
+    app.cleanup().await;
+}
+
+#[tokio::test]
+async fn unknown_tables_and_sqlite_errors_are_explained() {
+    let (app, mock) = TestApp::with_mock("unknown").await;
+    app.connect_shop().await;
+
+    let (status, body) = ask_with_sql(&app, &mock, "SELECT * FROM invoices").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body.contains("does not exist: invoices"), "{body}");
+
+    // A made-up column passes the parser but SQLite reports it.
+    let (status, body) = ask_with_sql(&app, &mock, "SELECT email FROM customers").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body.contains("The query could not be completed"), "{body}");
+    assert!(body.contains("no such column: email"), "{body}");
+    // No file paths in error output.
+    assert!(!body.contains(&app.base.display().to_string()), "{body}");
+
+    app.cleanup().await;
+}
+
+#[tokio::test]
+async fn row_limit_is_applied_and_explained() {
+    let limits = QueryLimits {
+        max_rows: 1,
+        ..QueryLimits::default()
+    };
+    let (app, mock) = TestApp::with_mock_limits("row-limit", limits).await;
+    app.connect_shop().await;
+
+    let (status, body) = ask_with_sql(&app, &mock, "SELECT name FROM customers ORDER BY id").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("Showing the first 1 rows"), "{body}");
+    assert!(body.contains(">Ada</td>"), "{body}");
+    assert!(!body.contains(">Grace</td>"), "{body}");
+
+    app.cleanup().await;
+}
+
+#[tokio::test]
+async fn slow_queries_are_stopped() {
+    let limits = QueryLimits {
+        timeout: Duration::from_secs(1),
+        ..QueryLimits::default()
+    };
+    let (app, mock) = TestApp::with_mock_limits("query-timeout", limits).await;
+    app.connect_shop().await;
+
+    let started = std::time::Instant::now();
+    let (status, body) = ask_with_sql(
+        &app,
+        &mock,
+        "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT COUNT(*) FROM n",
+    )
+    .await;
+    assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
+    assert!(body.contains("ran longer than 1 seconds"), "{body}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+
+    // The connection is still usable afterwards.
+    let (status, body) = ask_with_sql(&app, &mock, "SELECT COUNT(*) AS n FROM customers").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains(r#"<td class=" number">2</td>"#), "{body}");
+
+    app.cleanup().await;
+}
+
+#[tokio::test]
+async fn empty_results_show_columns() {
+    let (app, mock) = TestApp::with_mock("empty-result").await;
+    app.connect_shop().await;
+
+    let (status, body) =
+        ask_with_sql(&app, &mock, "SELECT id, name FROM customers WHERE id > 100").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("0 rows"), "{body}");
+    assert!(body.contains("returned no rows"), "{body}");
+    assert!(body.contains(r#"<th scope="col">name</th>"#), "{body}");
 
     app.cleanup().await;
 }
