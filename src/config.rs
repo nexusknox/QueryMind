@@ -15,6 +15,13 @@ const DEFAULT_AI_BASE_URL: &str = "https://api.openai.com/v1";
 const DEFAULT_AI_MODEL: &str = "gpt-4.1-mini";
 const DEFAULT_AI_TIMEOUT_SECS: u64 = 30;
 const MAX_AI_TIMEOUT_SECS: u64 = 300;
+const DEFAULT_QUERY_TIMEOUT_SECS: u64 = 5;
+const MAX_QUERY_TIMEOUT_SECS: u64 = 60;
+const DEFAULT_MAX_ROWS: usize = 500;
+const MAX_MAX_ROWS: usize = 10_000;
+const DEFAULT_MAX_RESULT_KB: usize = 1024;
+const MIN_MAX_RESULT_KB: usize = 16;
+const MAX_MAX_RESULT_KB: usize = 16 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -30,6 +37,34 @@ pub struct Config {
     pub databases_dir: PathBuf,
     /// Settings for the language model that turns questions into SQL.
     pub ai: AiSettings,
+    /// Limits applied to every query run against a connected database.
+    pub query_limits: QueryLimits,
+}
+
+/// Resource limits for running a validated query.
+///
+/// They protect QueryMind (and the machine it runs on) from queries that
+/// would run for a long time or return more data than a page can show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QueryLimits {
+    /// `QUERYMIND_QUERY_TIMEOUT_SECS`: how long one query may run.
+    pub timeout: Duration,
+    /// `QUERYMIND_MAX_ROWS`: rows returned before the result is cut off.
+    pub max_rows: usize,
+    /// `QUERYMIND_MAX_RESULT_KB` (in bytes here): total size of the values
+    /// returned before the result is cut off. Also caps the size of any
+    /// single string or blob SQLite will build while running the query.
+    pub max_result_bytes: usize,
+}
+
+impl Default for QueryLimits {
+    fn default() -> Self {
+        Self {
+            timeout: Duration::from_secs(DEFAULT_QUERY_TIMEOUT_SECS),
+            max_rows: DEFAULT_MAX_ROWS,
+            max_result_bytes: DEFAULT_MAX_RESULT_KB * 1024,
+        }
+    }
 }
 
 /// Language model settings.
@@ -90,6 +125,16 @@ pub enum ConfigError {
         "QUERYMIND_AI_TIMEOUT_SECS must be a whole number from 1 to {MAX_AI_TIMEOUT_SECS}, got {value:?}"
     )]
     InvalidAiTimeout { value: String },
+    #[error(
+        "QUERYMIND_QUERY_TIMEOUT_SECS must be a whole number from 1 to {MAX_QUERY_TIMEOUT_SECS}, got {value:?}"
+    )]
+    InvalidQueryTimeout { value: String },
+    #[error("QUERYMIND_MAX_ROWS must be a whole number from 1 to {MAX_MAX_ROWS}, got {value:?}")]
+    InvalidMaxRows { value: String },
+    #[error(
+        "QUERYMIND_MAX_RESULT_KB must be a whole number from {MIN_MAX_RESULT_KB} to {MAX_MAX_RESULT_KB}, got {value:?}"
+    )]
+    InvalidMaxResultKb { value: String },
 }
 
 impl Config {
@@ -128,6 +173,28 @@ impl Config {
             },
         };
 
+        let query_timeout = match optional("QUERYMIND_QUERY_TIMEOUT_SECS") {
+            None => Duration::from_secs(DEFAULT_QUERY_TIMEOUT_SECS),
+            Some(value) => match value.parse::<u64>() {
+                Ok(secs @ 1..=MAX_QUERY_TIMEOUT_SECS) => Duration::from_secs(secs),
+                _ => return Err(ConfigError::InvalidQueryTimeout { value }),
+            },
+        };
+        let max_rows = match optional("QUERYMIND_MAX_ROWS") {
+            None => DEFAULT_MAX_ROWS,
+            Some(value) => match value.parse::<usize>() {
+                Ok(rows @ 1..=MAX_MAX_ROWS) => rows,
+                _ => return Err(ConfigError::InvalidMaxRows { value }),
+            },
+        };
+        let max_result_kb = match optional("QUERYMIND_MAX_RESULT_KB") {
+            None => DEFAULT_MAX_RESULT_KB,
+            Some(value) => match value.parse::<usize>() {
+                Ok(kb @ MIN_MAX_RESULT_KB..=MAX_MAX_RESULT_KB) => kb,
+                _ => return Err(ConfigError::InvalidMaxResultKb { value }),
+            },
+        };
+
         Ok(Self {
             bind_addr,
             database_path: get("QUERYMIND_DATABASE_PATH", DEFAULT_DATABASE_PATH).into(),
@@ -138,6 +205,11 @@ impl Config {
                 base_url,
                 model: get("QUERYMIND_AI_MODEL", DEFAULT_AI_MODEL),
                 timeout,
+            },
+            query_limits: QueryLimits {
+                timeout: query_timeout,
+                max_rows,
+                max_result_bytes: max_result_kb * 1024,
             },
         })
     }
@@ -266,6 +338,44 @@ mod tests {
         for bad in ["0", "-5", "abc", "301"] {
             let err = config_from(&[("QUERYMIND_AI_TIMEOUT_SECS", bad)]).unwrap_err();
             assert!(matches!(err, ConfigError::InvalidAiTimeout { .. }), "{bad}");
+        }
+    }
+
+    #[test]
+    fn query_limits_default_and_override() {
+        let cfg = config_from(&[]).unwrap();
+        assert_eq!(cfg.query_limits, QueryLimits::default());
+
+        let cfg = config_from(&[
+            ("QUERYMIND_QUERY_TIMEOUT_SECS", "12"),
+            ("QUERYMIND_MAX_ROWS", "50"),
+            ("QUERYMIND_MAX_RESULT_KB", "64"),
+        ])
+        .unwrap();
+        assert_eq!(cfg.query_limits.timeout, Duration::from_secs(12));
+        assert_eq!(cfg.query_limits.max_rows, 50);
+        assert_eq!(cfg.query_limits.max_result_bytes, 64 * 1024);
+    }
+
+    #[test]
+    fn query_limits_must_be_in_range() {
+        for bad in ["0", "61", "x"] {
+            let err = config_from(&[("QUERYMIND_QUERY_TIMEOUT_SECS", bad)]).unwrap_err();
+            assert!(
+                matches!(err, ConfigError::InvalidQueryTimeout { .. }),
+                "{bad}"
+            );
+        }
+        for bad in ["0", "10001", "-1"] {
+            let err = config_from(&[("QUERYMIND_MAX_ROWS", bad)]).unwrap_err();
+            assert!(matches!(err, ConfigError::InvalidMaxRows { .. }), "{bad}");
+        }
+        for bad in ["15", "16385", "big"] {
+            let err = config_from(&[("QUERYMIND_MAX_RESULT_KB", bad)]).unwrap_err();
+            assert!(
+                matches!(err, ConfigError::InvalidMaxResultKb { .. }),
+                "{bad}"
+            );
         }
     }
 }

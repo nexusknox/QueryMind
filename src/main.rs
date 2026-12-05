@@ -50,6 +50,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             app_db: pool.clone(),
             connections: connections.clone(),
             ai,
+            query_limits: config.query_limits,
         },
         &config.static_dir,
     );

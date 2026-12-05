@@ -14,6 +14,7 @@ use std::sync::Arc;
 use sqlx::SqlitePool;
 
 use crate::ai::AiClient;
+use crate::config::QueryLimits;
 use crate::connections::manager::ConnectionManager;
 
 /// Shared state handed to every request handler.
@@ -31,4 +32,6 @@ pub struct AppState {
     /// The language model client, or `None` when no API key is configured.
     /// The app still runs without it; asking questions is then disabled.
     pub ai: Option<Arc<AiClient>>,
+    /// Time, row and size limits for running queries.
+    pub query_limits: QueryLimits,
 }

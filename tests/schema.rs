@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
+use querymind::config::QueryLimits;
 use querymind::connections::allowed_dir::AllowedDir;
 use querymind::connections::manager::ConnectionManager;
 use querymind::{AppState, app_db, handlers};
@@ -33,6 +34,7 @@ impl TestApp {
             app_db: app_db.clone(),
             connections: connections.clone(),
             ai: None,
+            query_limits: QueryLimits::default(),
         };
         let static_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("static");
         Self {

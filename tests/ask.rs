@@ -15,6 +15,7 @@ use axum::http::{HeaderMap, Request, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use querymind::ai::AiClient;
+use querymind::config::QueryLimits;
 use querymind::config::{AiSettings, ApiKey};
 use querymind::connections::allowed_dir::AllowedDir;
 use querymind::connections::manager::ConnectionManager;
@@ -157,6 +158,7 @@ impl TestApp {
             app_db: app_db.clone(),
             connections: connections.clone(),
             ai,
+            query_limits: QueryLimits::default(),
         };
         let static_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("static");
         Self {
