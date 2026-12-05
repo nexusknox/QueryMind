@@ -51,6 +51,15 @@ impl ValidatedQuery {
     pub fn sql(&self) -> &str {
         &self.sql
     }
+
+    /// Skips validation. Only for tests of the execution layer's own
+    /// safeguards; not compiled into the application.
+    #[cfg(test)]
+    pub(crate) fn for_tests(sql: &str) -> Self {
+        Self {
+            sql: sql.to_owned(),
+        }
+    }
 }
 
 /// Why a query was rejected. Every message is safe to show to the user.
