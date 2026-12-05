@@ -287,7 +287,10 @@ fn parse_completion(body: &[u8]) -> Result<String, AiError> {
         .ok_or_else(|| AiError::InvalidResponse("no choices returned".into()))?;
 
     if let Some(refusal) = choice.message.refusal.filter(|r| !r.trim().is_empty()) {
-        return Err(AiError::Refused(truncate_chars(&refusal, MAX_LOGGED_ERROR_CHARS)));
+        return Err(AiError::Refused(truncate_chars(
+            &refusal,
+            MAX_LOGGED_ERROR_CHARS,
+        )));
     }
     if choice.finish_reason.as_deref() == Some("length") {
         return Err(AiError::Truncated);
@@ -347,7 +350,11 @@ mod tests {
         ];
         for (body, expected) in cases {
             let err = parse_completion(body).unwrap_err();
-            assert!(expected(&err), "{err:?} for {}", String::from_utf8_lossy(body));
+            assert!(
+                expected(&err),
+                "{err:?} for {}",
+                String::from_utf8_lossy(body)
+            );
         }
     }
 

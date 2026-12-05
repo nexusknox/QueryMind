@@ -86,7 +86,9 @@ pub enum ConfigError {
         "QUERYMIND_AI_BASE_URL {value:?} must be an https:// URL (plain http:// is only allowed for localhost)"
     )]
     InvalidAiBaseUrl { value: String },
-    #[error("QUERYMIND_AI_TIMEOUT_SECS must be a whole number from 1 to {MAX_AI_TIMEOUT_SECS}, got {value:?}")]
+    #[error(
+        "QUERYMIND_AI_TIMEOUT_SECS must be a whole number from 1 to {MAX_AI_TIMEOUT_SECS}, got {value:?}"
+    )]
     InvalidAiTimeout { value: String },
 }
 
@@ -255,10 +257,7 @@ mod tests {
             "https://user:pass@example.com/v1",
         ] {
             let err = config_from(&[("QUERYMIND_AI_BASE_URL", bad)]).unwrap_err();
-            assert!(
-                matches!(err, ConfigError::InvalidAiBaseUrl { .. }),
-                "{bad}"
-            );
+            assert!(matches!(err, ConfigError::InvalidAiBaseUrl { .. }), "{bad}");
         }
     }
 
