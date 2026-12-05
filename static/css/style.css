@@ -158,6 +158,54 @@ textarea { resize: vertical; }
 }
 .results-empty p { margin: 0; }
 
+.mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; overflow-wrap: anywhere; }
+
+.tag {
+  display: inline-block;
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--code-bg);
+  color: var(--muted);
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+.tag-key { border-color: #c7c4f7; background: #eeedfd; color: var(--accent); }
+.tag-warn { border-color: #f1c48b; background: #fdf3e6; color: #8a4b00; }
+
+.schema-tables { border: 1px solid var(--border); border-radius: 6px; margin-bottom: 16px; }
+.schema-table { border-bottom: 1px solid var(--border); padding: 0 12px; }
+.schema-table:last-child { border-bottom: 0; }
+.schema-table summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 0;
+  cursor: pointer;
+}
+.schema-table summary::before { content: "\25B8"; color: var(--muted); }
+.schema-table[open] summary::before { content: "\25BE"; }
+.schema-table summary::-webkit-details-marker { display: none; }
+.schema-table summary { list-style: none; }
+.table-name { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-weight: 600; overflow-wrap: anywhere; }
+.schema-table h4 { margin: 14px 0 6px; font-size: 0.85rem; color: var(--muted); }
+.schema-table .alert { margin-bottom: 12px; }
+
+.table-scroll { overflow-x: auto; }
+.schema-columns { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+.schema-columns th, .schema-columns td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+.schema-columns th { font-size: 0.8rem; color: var(--muted); font-weight: 600; }
+.schema-columns tbody tr:last-child td { border-bottom: 0; }
+
+.schema-list { margin: 0 0 12px; padding-left: 18px; font-size: 0.9rem; }
+.schema-list li { margin: 4px 0; }
+.relationships a { color: var(--accent); }
+
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
 .site-footer {

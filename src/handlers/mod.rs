@@ -6,6 +6,7 @@
 
 mod connection;
 mod home;
+mod schema;
 
 use std::path::Path;
 
@@ -26,6 +27,7 @@ pub fn router(state: AppState, static_dir: &Path) -> Router {
         .route("/", get(home::index))
         .route("/connection", post(connection::connect))
         .route("/connection/disconnect", post(connection::disconnect))
+        .route("/schema/refresh", post(schema::refresh))
         .nest_service("/static", ServeDir::new(static_dir))
         .fallback(not_found)
         .layer(

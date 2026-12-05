@@ -64,6 +64,103 @@
   {% endif %}
 </section>
 
+{% if let Some(schema) = schema %}
+<section class="panel" aria-labelledby="schema-heading">
+  <div class="panel-head">
+    <h2 id="schema-heading">Schema</h2>
+    <form method="post" action="/schema/refresh">
+      <button class="button button-secondary" type="submit">Refresh schema</button>
+    </form>
+  </div>
+  <p class="muted small">
+    {{ schema.table_count }} table{% if schema.table_count != 1 %}s{% endif %}
+    {% if schema.view_count > 0 %}&middot; {{ schema.view_count }} view{% if schema.view_count != 1 %}s{% endif %}{% endif %}
+    {% if schema.virtual_count > 0 %}&middot; {{ schema.virtual_count }} virtual{% endif %}
+    &middot; {{ schema.relationships.len() }} relationship{% if schema.relationships.len() != 1 %}s{% endif %}
+  </p>
+
+  {% if schema.tables.is_empty() %}
+  <p class="muted">This database has no tables yet.</p>
+  {% else %}
+  <div class="schema-tables">
+    {% for table in schema.tables %}
+    <details class="schema-table" id="{{ table.anchor }}">
+      <summary>
+        <span class="table-name">{{ table.name }}</span>
+        <span class="tag">{{ table.kind }}</span>
+        <span class="muted small-inline">{{ table.columns.len() }} column{% if table.columns.len() != 1 %}s{% endif %}</span>
+      </summary>
+      {% if table.inspect_failed %}
+      <p class="alert">The structure of this table could not be read.</p>
+      {% else %}
+      <div class="table-scroll">
+        <table class="schema-columns">
+          <thead>
+            <tr><th scope="col">Column</th><th scope="col">Type</th><th scope="col">Key</th><th scope="col">Null</th><th scope="col">Default</th><th scope="col">References</th></tr>
+          </thead>
+          <tbody>
+            {% for column in table.columns %}
+            <tr>
+              <td class="mono">{{ column.name }}</td>
+              <td class="mono">{% if column.data_type.is_empty() %}<span class="muted">any</span>{% else %}{{ column.data_type }}{% endif %}</td>
+              <td>{% if let Some(pk) = column.primary_key %}<span class="tag tag-key">{{ pk }}</span>{% endif %}</td>
+              <td>{% if column.not_null %}NOT NULL{% else %}<span class="muted">null</span>{% endif %}</td>
+              <td class="mono">{% if let Some(default) = column.default_value %}{{ default }}{% endif %}</td>
+              <td class="mono">{% for target in column.references %}{{ target }}{% if !loop.last %}, {% endif %}{% endfor %}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% if !table.indexes.is_empty() %}
+      <h4>Indexes</h4>
+      <ul class="schema-list">
+        {% for index in table.indexes %}
+        <li>
+          <span class="mono">{{ index.name }}</span> on <span class="mono">({{ index.columns }})</span>
+          {% if index.unique %}<span class="tag">unique</span>{% endif %}
+          {% if index.partial %}<span class="tag">partial</span>{% endif %}
+          <span class="muted small-inline">{{ index.origin }}</span>
+        </li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+      {% if !table.referenced_by.is_empty() %}
+      <h4>Referenced by</h4>
+      <ul class="schema-list">
+        {% for source in table.referenced_by %}
+        <li class="mono">{{ source }}</li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+      {% endif %}
+    </details>
+    {% endfor %}
+  </div>
+
+  <h3>Relationships</h3>
+  {% if schema.relationships.is_empty() %}
+  <p class="muted small">No foreign keys are declared in this database.</p>
+  {% else %}
+  <ul class="schema-list relationships">
+    {% for rel in schema.relationships %}
+    <li>
+      <a class="mono" href="#{{ rel.from_anchor }}">{{ rel.from }}</a>
+      <span aria-hidden="true">&rarr;</span><span class="visually-hidden">references</span>
+      {% if let Some(to_anchor) = rel.to_anchor %}
+      <a class="mono" href="#{{ to_anchor }}">{{ rel.to }}</a>
+      {% else %}
+      <span class="mono">{{ rel.to }}</span> <span class="tag tag-warn">missing table</span>
+      {% endif %}
+      {% if rel.on_delete != "NO ACTION" %}<span class="muted small-inline">on delete {{ rel.on_delete }}</span>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  {% endif %}
+</section>
+{% endif %}
+
 <section class="panel" aria-labelledby="ask-heading">
   <h2 id="ask-heading">Ask a question</h2>
   <form class="ask-form">

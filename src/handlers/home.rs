@@ -1,4 +1,4 @@
-//! Homepage: database connection, question input and results sections.
+//! Homepage: database connection, schema, question input and results.
 
 use askama::Template;
 use axum::extract::{Query, State};
@@ -6,6 +6,7 @@ use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 use serde::Deserialize;
 
+use super::schema::SchemaView;
 use crate::AppState;
 use crate::connections::manager::ConnectionInfo;
 use crate::error::AppError;
@@ -18,6 +19,8 @@ use crate::error::AppError;
 struct HomeTemplate {
     title: &'static str,
     connection: Option<ConnectionInfo>,
+    /// Present whenever `connection` is.
+    schema: Option<SchemaView>,
     databases: Vec<DatabaseOption>,
     /// Value to show in the path input (what the user last typed).
     path_value: String,
@@ -43,6 +46,8 @@ fn flash_message(code: Option<&str>) -> Option<&'static str> {
         "connected" => Some("Database connected."),
         "disconnected" => Some("Database disconnected."),
         "not_connected" => Some("No database was connected."),
+        "schema_changed" => Some("Schema refreshed. Changes were found and are shown below."),
+        "schema_unchanged" => Some("Schema refreshed. No changes since it was last read."),
         _ => None,
     }
 }
@@ -76,7 +81,10 @@ pub(super) async fn render(
     status: StatusCode,
     view: HomeView,
 ) -> Result<Response, AppError> {
-    let connection = state.connections.current().await;
+    let (connection, schema) = match state.connections.current_with_schema().await {
+        Some((info, schema)) => (Some(info), Some(SchemaView::new(&schema))),
+        None => (None, None),
+    };
     let databases = state
         .connections
         .available_databases()
@@ -91,6 +99,7 @@ pub(super) async fn render(
     let page = HomeTemplate {
         title: "Home",
         connection,
+        schema,
         databases,
         path_value: view.path_value,
         error: view.error,
