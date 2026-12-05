@@ -1,9 +1,10 @@
 //! HTTP routing and request handlers.
 //!
 //! Handlers only translate between HTTP and the rest of the application.
-//! Database access, SQL generation and validation will live in their own
-//! modules and be called from here.
+//! Database access, SQL generation and validation live in their own
+//! modules and are called from here.
 
+mod ask;
 mod connection;
 mod home;
 mod schema;
@@ -25,6 +26,7 @@ use crate::AppState;
 pub fn router(state: AppState, static_dir: &Path) -> Router {
     Router::new()
         .route("/", get(home::index))
+        .route("/ask", post(ask::ask))
         .route("/connection", post(connection::connect))
         .route("/connection/disconnect", post(connection::disconnect))
         .route("/schema/refresh", post(schema::refresh))

@@ -41,7 +41,7 @@ pub async fn connect(
                 HomeView {
                     path_value: form.path,
                     error: Some(err.to_string()),
-                    message: None,
+                    ..HomeView::default()
                 },
             )
             .await

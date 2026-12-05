@@ -162,12 +162,29 @@
 {% endif %}
 
 <section class="panel" aria-labelledby="ask-heading">
-  <h2 id="ask-heading">Ask a question</h2>
-  <form class="ask-form">
-    <fieldset disabled>
+  <div class="panel-head">
+    <h2 id="ask-heading">Ask a question</h2>
+    {% if let Some(model) = ai_model %}
+    <span class="muted small-inline">Model: <span class="mono">{{ model }}</span></span>
+    {% else %}
+    <span class="status status-none">AI not configured</span>
+    {% endif %}
+  </div>
+
+  {% if let Some(ask_error) = ask_error %}
+  <p class="alert" role="alert">{{ ask_error }}</p>
+  {% endif %}
+  {% if ai_model.is_none() %}
+  <p class="notice">AI features are unavailable because no API key is set. Set <code>QUERYMIND_AI_API_KEY</code> (and optionally <code>QUERYMIND_AI_MODEL</code> and <code>QUERYMIND_AI_BASE_URL</code>), then restart QueryMind.</p>
+  {% else if connection.is_none() %}
+  <p class="muted small">Connect a database above to start asking questions.</p>
+  {% endif %}
+
+  <form class="ask-form" method="post" action="/ask">
+    <fieldset{% if ai_model.is_none() || connection.is_none() %} disabled{% endif %}>
       <label class="visually-hidden" for="question">Question</label>
-      <textarea id="question" name="question" rows="3"
-                placeholder="e.g. Show me the five customers who have spent the most money."></textarea>
+      <textarea id="question" name="question" rows="3" maxlength="{{ max_question_chars }}" required
+                placeholder="e.g. Show me the five customers who have spent the most money.">{{ question_value }}</textarea>
       <div class="form-actions">
         <button class="button" type="submit">Ask</button>
       </div>
@@ -177,8 +194,33 @@
 
 <section class="panel" aria-labelledby="results-heading">
   <h2 id="results-heading">Results</h2>
-  <div class="results-empty">
-    <p class="muted">No results yet. Connect a database and ask a question to see the generated SQL and its results here.</p>
+  {% if let Some(answer) = answer %}
+  <div class="answer">
+    <p class="answer-question"><span class="muted">You asked:</span> {{ answer.question }}</p>
+    {% match answer.proposal %}
+    {% when Proposal::Sql with { sql, explanation } %}
+    <h3>Generated SQL</h3>
+    <pre class="sql"><code>{{ sql }}</code></pre>
+    {% if !explanation.is_empty() %}
+    <p class="explanation">{{ explanation }}</p>
+    {% endif %}
+    <p class="notice">This SQL was proposed by the AI model and has <strong>not been checked or run</strong>. Query validation and execution are added in the next stage.</p>
+    {% when Proposal::Clarification with { question, explanation } %}
+    <h3>The question needs clarifying</h3>
+    <p class="clarification">{{ question }}</p>
+    {% if let Some(explanation) = explanation %}
+    <p class="explanation">{{ explanation }}</p>
+    {% endif %}
+    <p class="muted small">Rephrase your question with more detail and ask again.</p>
+    {% when Proposal::CannotAnswer with { explanation } %}
+    <h3>This database can't answer that</h3>
+    <p class="explanation">{{ explanation }}</p>
+    {% endmatch %}
   </div>
+  {% else %}
+  <div class="results-empty">
+    <p class="muted">No results yet. Connect a database and ask a question to see the generated SQL here.</p>
+  </div>
+  {% endif %}
 </section>
 {% endblock %}

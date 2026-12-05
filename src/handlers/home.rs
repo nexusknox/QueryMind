@@ -10,6 +10,7 @@ use super::schema::SchemaView;
 use crate::AppState;
 use crate::connections::manager::ConnectionInfo;
 use crate::error::AppError;
+use crate::sql_generation::{MAX_QUESTION_CHARS, Proposal};
 
 /// `#[derive(Template)]` makes Askama compile `templates/home.html` into
 /// Rust code at build time, so a template referring to a field that
@@ -26,6 +27,18 @@ struct HomeTemplate {
     path_value: String,
     error: Option<String>,
     message: Option<&'static str>,
+    /// The model in use, or `None` when AI isn't configured.
+    ai_model: Option<String>,
+    question_value: String,
+    max_question_chars: usize,
+    answer: Option<Answer>,
+    ask_error: Option<String>,
+}
+
+/// A question and what the model proposed for it.
+pub(super) struct Answer {
+    pub question: String,
+    pub proposal: Proposal,
 }
 
 /// One entry in the "available databases" list.
@@ -73,6 +86,9 @@ pub(super) struct HomeView {
     pub path_value: String,
     pub error: Option<String>,
     pub message: Option<&'static str>,
+    pub question_value: String,
+    pub answer: Option<Answer>,
+    pub ask_error: Option<String>,
 }
 
 /// Renders the homepage with the current connection state.
@@ -104,6 +120,11 @@ pub(super) async fn render(
         path_value: view.path_value,
         error: view.error,
         message: view.message,
+        ai_model: state.ai.as_ref().map(|client| client.model().to_owned()),
+        question_value: view.question_value,
+        max_question_chars: MAX_QUESTION_CHARS,
+        answer: view.answer,
+        ask_error: view.ask_error,
     };
     Ok((status, Html(page.render()?)).into_response())
 }

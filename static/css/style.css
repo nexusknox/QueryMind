@@ -219,3 +219,30 @@ textarea { resize: vertical; }
   .input-row { flex-direction: column; }
   .button { width: 100%; }
 }
+
+/* Answers from the AI model */
+.notice {
+  border: 1px solid #e6d3a3;
+  background: #fdf8ea;
+  color: #6b5113;
+  border-radius: 6px;
+  padding: 10px 12px;
+  margin: 12px 0;
+}
+.notice code { background: rgba(0, 0, 0, 0.06); padding: 0 4px; border-radius: 3px; }
+.answer h3 { margin: 16px 0 8px; }
+.answer-question { margin: 0 0 4px; overflow-wrap: anywhere; }
+.sql {
+  background: var(--code-bg);
+  border-radius: 6px;
+  padding: 12px 14px;
+  margin: 0;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 0.92rem;
+  line-height: 1.5;
+}
+.explanation, .clarification { overflow-wrap: anywhere; }
+.clarification { font-weight: 600; }
