@@ -5,6 +5,7 @@ pub mod config;
 pub mod connections;
 pub mod error;
 pub mod handlers;
+pub mod schema;
 
 use sqlx::SqlitePool;
 
