@@ -90,7 +90,7 @@ async fn answer(
         model = client.model(),
         "generating SQL"
     );
-    let proposal = match sql_generation::generate(client, &schema, question).await {
+    let proposal = match sql_generation::generate(client, &schema, None, question).await {
         Ok(proposal) => proposal,
         Err(err) => {
             tracing::warn!(error = %err, "SQL generation failed");
