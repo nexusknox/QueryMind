@@ -208,7 +208,7 @@
     {% match outcome %}
     {% when QueryOutcome::Ran with (result) %}
     <h3>Result</h3>
-    <p class="muted small">{{ result.rows.len() }} row{% if result.rows.len() != 1 %}s{% endif %} &middot; {{ result.elapsed_ms }} ms &middot; checked as a read-only query before running</p>
+    <p class="muted small">{{ result.row_count }} &middot; {{ result.elapsed }} &middot; checked as a read-only query before running</p>
     {% if let Some(note) = result.truncated %}
     <p class="notice">{{ note }}</p>
     {% endif %}
@@ -218,11 +218,17 @@
     <div class="table-scroll">
       <table class="result-table">
         <thead>
-          <tr>{% for column in result.columns %}<th scope="col">{{ column }}</th>{% endfor %}</tr>
+          <tr>
+            <th scope="col" class="row-num"><span class="visually-hidden">Row</span>#</th>
+            {% for column in result.columns %}<th scope="col">{{ column.name }}{% if !result.rows.is_empty() %}<span class="col-kind">{{ column.kind }}</span>{% endif %}</th>{% endfor %}
+          </tr>
         </thead>
         <tbody>
           {% for row in result.rows %}
-          <tr>{% for cell in row %}<td class="{% if cell.is_null %}null{% endif %}{% if cell.is_number %} number{% endif %}">{{ cell.text }}</td>{% endfor %}</tr>
+          <tr>
+            <th scope="row" class="row-num">{{ loop.index }}</th>
+            {% for cell in row %}<td class="{{ cell.class }}"{% if let Some(detail) = cell.detail %} title="{{ detail }}"{% endif %}>{% if let Some(full) = cell.full %}<details class="long-text"><summary><span class="preview">{{ cell.text }} </span><span class="toggle show-all">show all</span><span class="toggle hide-all">hide</span></summary><div class="full-text">{{ full }}</div></details>{% else %}{{ cell.text }}{% endif %}</td>{% endfor %}
+          </tr>
           {% endfor %}
         </tbody>
       </table>
@@ -233,11 +239,12 @@
       <p>{{ message }}</p>
     </div>
     <p class="muted small">QueryMind only runs single, read-only SELECT queries over tables in the connected database. Try rephrasing the question.</p>
-    {% when QueryOutcome::Failed with (message) %}
+    {% when QueryOutcome::Failed with { message, hint } %}
     <div class="alert query-failed" role="alert">
       <strong>The query could not be completed.</strong>
       <p>{{ message }}</p>
     </div>
+    <p class="muted small">{{ hint }}</p>
     {% endmatch %}
     {% endif %}
     {% when Proposal::Clarification with { question, explanation } %}

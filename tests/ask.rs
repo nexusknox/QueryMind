@@ -303,13 +303,18 @@ async fn proposed_sql_is_validated_and_run() {
     // The query ran and its rows are shown, biggest spender first.
     assert!(body.contains("<h3>Result</h3>"), "{body}");
     assert!(body.contains("2 rows"), "{body}");
-    assert!(body.contains(r#"<th scope="col">spent</th>"#), "{body}");
-    let grace = body.find("<td class=\"\">Grace</td>").expect("Grace row");
-    let ada = body.find("<td class=\"\">Ada</td>").expect("Ada row");
+    assert!(
+        body.contains(r#"<th scope="col">spent<span class="col-kind">"#),
+        "{body}"
+    );
+    let grace = body
+        .find(r#"<td class="text">Grace</td>"#)
+        .expect("Grace row");
+    let ada = body.find(r#"<td class="text">Ada</td>"#).expect("Ada row");
     assert!(grace < ada, "rows out of order");
     assert!(
-        body.contains(r#"<td class=" number">99</td>"#)
-            || body.contains(r#"<td class=" number">99.0</td>"#),
+        body.contains(r#"<td class="integer">99</td>"#)
+            || body.contains(r#"<td class="real">99.0</td>"#),
         "{body}"
     );
     // The question stays in the box for editing.
@@ -487,7 +492,7 @@ async fn slow_queries_are_stopped() {
     // The connection is still usable afterwards.
     let (status, body) = ask_with_sql(&app, &mock, "SELECT COUNT(*) AS n FROM customers").await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(body.contains(r#"<td class=" number">2</td>"#), "{body}");
+    assert!(body.contains(r#"<td class="integer">2</td>"#), "{body}");
 
     app.cleanup().await;
 }
