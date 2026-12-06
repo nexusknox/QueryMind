@@ -867,3 +867,230 @@ async fn failures_show_their_status_and_what_to_try() {
 
     app.cleanup().await;
 }
+
+// ---- Conversations and follow-up questions ----
+
+impl MockProvider {
+    /// The user message of the `index`-th request the provider received.
+    fn user_prompt(&self, index: usize) -> String {
+        let received = self.received.lock().unwrap();
+        received[index].body["messages"][1]["content"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+}
+
+impl TestApp {
+    /// Posts with no body and returns the status and `Location` header.
+    async fn post_redirect(&self, uri: &str) -> (StatusCode, String) {
+        let response = self
+            .router
+            .clone()
+            .oneshot(Request::post(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let location = response
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        (response.status(), location)
+    }
+}
+
+fn sql_reply(sql: &str) -> Value {
+    json!({ "status": "sql", "sql": sql, "explanation": "Runs the query.", "clarification": null })
+}
+
+#[tokio::test]
+async fn follow_up_questions_send_earlier_turns_but_never_rows() {
+    let (app, mock) = TestApp::with_mock("follow-up").await;
+    app.connect_shop().await;
+
+    mock.model_says(sql_reply("SELECT name FROM customers ORDER BY name"));
+    let (status, body) = app.ask("Show me all customers.").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("Ada") && body.contains("Grace"), "{body}");
+    assert!(!body.contains("Follow-up: earlier questions"), "{body}");
+
+    mock.model_says(sql_reply(
+        "SELECT name FROM customers ORDER BY name DESC LIMIT 1",
+    ));
+    let (status, body) = app.ask("Only the last one alphabetically.").await;
+    assert_eq!(status, StatusCode::OK);
+    // The new query ran on its own and the page marks it as a follow-up.
+    assert!(body.contains("1 row"), "{body}");
+    assert!(body.contains("Follow-up: earlier questions"), "{body}");
+    // The earlier turn is listed in the conversation, the current one isn't.
+    assert!(
+        body.contains(r#"<span class="turn-number">#1</span>"#),
+        "{body}"
+    );
+    assert!(
+        body.contains(r#"<span class="turn-question">Show me all customers.</span>"#),
+        "{body}"
+    );
+    assert!(
+        !body.contains(r#"<span class="turn-question">Only the last one"#),
+        "{body}"
+    );
+    assert!(body.contains("New conversation"), "{body}");
+
+    let first = mock.user_prompt(0);
+    assert!(!first.contains("<conversation>"), "{first}");
+
+    let second = mock.user_prompt(1);
+    assert!(second.contains("<conversation>\nTurn 1\n"), "{second}");
+    assert!(
+        second.contains("Question: Show me all customers."),
+        "{second}"
+    );
+    assert!(
+        second.contains("SELECT name FROM customers ORDER BY name\n"),
+        "{second}"
+    );
+    assert!(
+        second.contains(r#"ran and returned 2 rows; result columns: "name""#),
+        "{second}"
+    );
+    assert!(
+        second.ends_with("<question>\nOnly the last one alphabetically.\n</question>"),
+        "{second}"
+    );
+    // Result values never reach the model.
+    assert!(
+        !second.contains("Ada") && !second.contains("Grace"),
+        "{second}"
+    );
+    // The schema is still sent with every follow-up.
+    assert!(second.contains("<schema>\nTABLE \"customers\""), "{second}");
+
+    app.cleanup().await;
+}
+
+#[tokio::test]
+async fn follow_up_queries_are_validated_independently() {
+    let (app, mock) = TestApp::with_mock("follow-up-validate").await;
+    app.connect_shop().await;
+
+    // A first query that fails when run.
+    mock.model_says(sql_reply("SELECT email FROM customers"));
+    let (status, _) = app.ask("Show customer emails.").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // A follow-up whose SQL tries to write: rejected, never run.
+    mock.model_says(sql_reply("DELETE FROM customers"));
+    let (status, body) = app.ask("Then remove them all.").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body.contains("Query rejected"), "{body}");
+    assert_eq!(app.customer_count().await, 2);
+
+    // The model is told what happened to each earlier query.
+    let second = mock.user_prompt(1);
+    assert!(
+        second.contains("failed when run: SQLite could not run the query: no such column: email"),
+        "{second}"
+    );
+    mock.model_says(sql_reply("SELECT name FROM customers"));
+    let (status, body) = app.ask("Just their names then.").await;
+    assert_eq!(status, StatusCode::OK);
+    let third = mock.user_prompt(2);
+    assert!(
+        third.contains("rejected by validation and NOT run"),
+        "{third}"
+    );
+    assert!(third.contains("may be wrong"), "{third}");
+    // Both earlier turns show their outcome in the conversation list.
+    assert!(body.contains(r#"status status-failed">Failed<"#), "{body}");
+    assert!(
+        body.contains(r#"status status-rejected">Rejected<"#),
+        "{body}"
+    );
+
+    app.cleanup().await;
+}
+
+#[tokio::test]
+async fn clarifications_carry_into_the_next_question() {
+    let (app, mock) = TestApp::with_mock("follow-up-clarify").await;
+    app.connect_shop().await;
+
+    mock.model_says(json!({
+        "status": "clarification",
+        "sql": null,
+        "explanation": null,
+        "clarification": "Do you mean the number of orders or their total value?"
+    }));
+    app.ask("How big are the orders?").await;
+
+    mock.model_says(sql_reply("SELECT SUM(total) FROM orders"));
+    let (status, body) = app.ask("Their total value.").await;
+    assert_eq!(status, StatusCode::OK);
+    let second = mock.user_prompt(1);
+    assert!(
+        second.contains(
+            "asked the user to clarify: Do you mean the number of orders or their total value?"
+        ),
+        "{second}"
+    );
+    assert!(body.contains("Asked to clarify"), "{body}");
+
+    app.cleanup().await;
+}
+
+#[tokio::test]
+async fn new_conversation_clears_the_context() {
+    let (app, mock) = TestApp::with_mock("follow-up-new").await;
+
+    // Without a connection there is nothing to clear.
+    let (status, location) = app.post_redirect("/conversation/new").await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(location, "/?msg=not_connected");
+
+    app.connect_shop().await;
+    mock.model_says(sql_reply("SELECT name FROM customers"));
+    app.ask("Show me all customers.").await;
+    let (_, page) = app.get("/").await;
+    assert!(page.contains("conversation-heading"), "{page}");
+
+    let (status, location) = app.post_redirect("/conversation/new").await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(location, "/?msg=new_conversation");
+    let (_, page) = app.get(&location).await;
+    assert!(page.contains("Started a new conversation"), "{page}");
+    assert!(!page.contains("conversation-heading"), "{page}");
+
+    app.ask("Show me all orders.").await;
+    let prompt = mock.user_prompt(1);
+    assert!(!prompt.contains("<conversation>"), "{prompt}");
+
+    app.cleanup().await;
+}
+
+#[tokio::test]
+async fn reconnecting_or_failed_generation_does_not_carry_context() {
+    let (app, mock) = TestApp::with_mock("follow-up-reconnect").await;
+    app.connect_shop().await;
+    mock.model_says(sql_reply("SELECT name FROM customers"));
+    app.ask("Show me all customers.").await;
+
+    // Connecting again (or switching databases) starts a new conversation.
+    app.connect_shop().await;
+    app.ask("Show me all orders.").await;
+    assert!(!mock.user_prompt(1).contains("<conversation>"));
+
+    // A failed AI call is not recorded as a turn.
+    mock.set(500, r#"{"error":{"message":"boom"}}"#);
+    let (status, _) = app.ask("Anything else?").await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    mock.model_says(sql_reply("SELECT 1"));
+    app.ask("Count them.").await;
+    let prompt = mock.user_prompt(3);
+    assert!(prompt.contains("Question: Show me all orders."), "{prompt}");
+    assert!(!prompt.contains("Anything else?"), "{prompt}");
+    assert!(!prompt.contains("Show me all customers."), "{prompt}");
+
+    app.cleanup().await;
+}
