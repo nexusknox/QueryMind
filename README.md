@@ -9,8 +9,9 @@ It is built with Axum, SQLx and Askama and works with any OpenAI-compatible
 AI provider, including OpenAI or a locally hosted model.
 
 > **Status:** in development. Connecting databases, browsing their schema,
-> turning questions into SQL, safely running that SQL and presenting the
-> results work today. Follow-up questions and query history are planned.
+> turning questions into SQL, safely running that SQL, presenting the
+> results and follow-up questions work today. Saved query history is
+> planned.
 > QueryMind has no login yet, so run it only on your own machine.
 
 ## Features
@@ -23,6 +24,10 @@ AI provider, including OpenAI or a locally hosted model.
 - **Questions to answers** — ask in plain English and get the SQL query,
   an explanation and the results in a table. If the question is ambiguous,
   QueryMind asks you to clarify; if the database can't answer it, it says so.
+- **Follow-up questions** — ask "Only show those from Nairobi" or "Sort
+  them by registration date" and QueryMind uses the earlier questions in the
+  conversation to understand what you mean. Start over at any time with
+  *New conversation* (see [Conversations](#conversations-and-follow-up-questions)).
 - **Strictly read-only** — every generated query is checked before it runs,
   and anything other than a single `SELECT` is rejected with an explanation
   (see [How queries are kept safe](#how-queries-are-kept-safe)).
@@ -33,7 +38,8 @@ AI provider, including OpenAI or a locally hosted model.
 - **Resource limits** — queries are stopped after a time limit, and results
   are capped by row count and total size.
 - **Privacy** — the AI model only receives the database structure (table and
-  column names, types and keys). It never sees your data or file paths.
+  column names, types and keys) and, for follow-ups, the earlier questions,
+  SQL and outcomes. It never sees your data (result rows) or file paths.
 - **API key protection** — the key is never logged and is only ever sent to
   the configured provider address.
 
@@ -90,9 +96,50 @@ QueryMind's own data is stored in `data/querymind.db`, created automatically.
 
    If a result has more rows than the limit, the first rows are shown with a
    note; add "top 10" or similar to your question to narrow it.
-4. **Copy the SQL** with *Copy SQL* to reuse it elsewhere. Without
+4. **Ask a follow-up:** type something that builds on the previous answer,
+   such as *"Only show those from Nairobi"*, then *"Sort them by
+   registration date"*. Earlier questions appear under **Conversation**
+   above the question box, each with its outcome; expand *SQL* to see the
+   query. Results marked *Follow-up* used that context.
+5. **Start over** with *New conversation* when you change topic, so earlier
+   questions no longer influence new ones.
+6. **Copy the SQL** with *Copy SQL* to reuse it elsewhere. Without
    JavaScript the button is hidden; select the SQL and copy it by hand.
-5. **Switch or disconnect** with the controls at the top of the page.
+7. **Switch or disconnect** with the controls at the top of the page.
+   This also starts a new conversation.
+
+## Conversations and follow-up questions
+
+QueryMind keeps a conversation per connected database, so you can refine a
+question step by step:
+
+```text
+Show me all customers.
+Only show those from Nairobi.
+Sort them by registration date.
+```
+
+How it works:
+
+- **What is remembered:** each question, the SQL proposed for it (or the
+  clarifying question / "cannot answer" reply) and what happened when it
+  ran: succeeded with how many rows and which columns, rejected, or failed
+  and why. **Result rows are never stored or sent to the AI model.**
+- **What the model receives for a follow-up:** the current schema, the most
+  recent 6 turns (up to about 12,000 characters, oldest turns dropped
+  first, long SQL shortened) and the new question.
+- **Earlier SQL is not trusted.** The model is told that earlier queries
+  may be wrong, to check every name against the current schema and not to
+  repeat a query that was rejected or failed. Every new query goes through
+  the same validation as a first question and is checked on its own (see
+  [How queries are kept safe](#how-queries-are-kept-safe)).
+- **Answering a clarification:** if QueryMind asked "Do you mean the number
+  of orders or their total value?", just reply "their total value".
+- **Starting over:** *New conversation* clears the history. Connecting,
+  switching or disconnecting a database also starts a fresh conversation.
+- **Lifetime:** conversations are kept in memory, show up to the last 50
+  questions, and are lost when QueryMind restarts. Saved history is
+  planned for a later version.
 
 ## Reading the results
 
@@ -186,6 +233,7 @@ src/
   schema/       reads tables, columns, keys and relationships
   ai.rs         OpenAI-compatible API client
   sql_generation.rs  prompt building and checking the model's reply
+  conversation.rs    conversation history and the context sent with follow-ups
   query/        SQL validation, the SQLite authorizer and limited execution
   handlers/     routes and request handlers (query_view.rs formats results)
 templates/      Askama HTML templates
