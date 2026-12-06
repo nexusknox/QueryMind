@@ -1,10 +1,15 @@
 //! Asking a question about the connected database.
 //!
 //! The handler only gathers what's needed (the question, the connected
-//! database's pool and schema, and the AI client), calls
-//! `crate::sql_generation` for a proposal and, if it is SQL, hands it to
-//! `crate::query::run`, the one validate-then-execute pipeline. No SQL is
-//! inspected or run here.
+//! database's pool, schema and conversation history, and the AI client),
+//! calls `crate::sql_generation` for a proposal and, if it is SQL, hands it
+//! to `crate::query::run`, the one validate-then-execute pipeline. No SQL
+//! is inspected or run here.
+//!
+//! Follow-up questions work the same way as first questions: the earlier
+//! turns only go into the prompt, and the new SQL is validated on its own.
+//! Afterwards the turn (question, reply and outcome, never result rows) is
+//! added to the conversation.
 
 use axum::Form;
 use axum::extract::State;
@@ -16,6 +21,7 @@ use super::home::{self, Answer, HomeView};
 use super::query_view::QueryOutcome;
 use crate::AppState;
 use crate::ai::AiError;
+use crate::conversation::{TurnOutcome, TurnReply};
 use crate::error::AppError;
 use crate::query::{self, ExecutionError, QueryError};
 use crate::sql_generation::{self, GenerationError, Proposal};
@@ -68,9 +74,9 @@ async fn answer(
 ) -> Result<(StatusCode, Answer), (StatusCode, String)> {
     let question = sql_generation::clean_question(question)
         .map_err(|err| (StatusCode::BAD_REQUEST, err.user_message().to_owned()))?;
-    // Pool and schema come from one read of the connection, so the query
-    // is validated against the schema of the database it runs on.
-    let Some((pool, schema)) = state.connections.pool_with_schema().await else {
+    // Pool, schema and history come from one read of the connection, so
+    // the query is validated against the schema of the database it runs on.
+    let Some(ctx) = state.connections.ask_context().await else {
         return Err((
             StatusCode::CONFLICT,
             "Connect a database before asking a question.".to_owned(),
@@ -87,20 +93,24 @@ async fn answer(
     // Only the length is logged: questions may contain private details.
     tracing::info!(
         chars = question.chars().count(),
+        follow_up = ctx.history.is_some(),
         model = client.model(),
         "generating SQL"
     );
-    let proposal = match sql_generation::generate(client, &schema, None, question).await {
-        Ok(proposal) => proposal,
-        Err(err) => {
-            tracing::warn!(error = %err, "SQL generation failed");
-            return Err((status_for(&err), err.user_message().to_owned()));
-        }
-    };
+    let proposal =
+        match sql_generation::generate(client, &ctx.schema, ctx.history.as_deref(), question).await
+        {
+            Ok(proposal) => proposal,
+            Err(err) => {
+                tracing::warn!(error = %err, "SQL generation failed");
+                return Err((status_for(&err), err.user_message().to_owned()));
+            }
+        };
 
-    let (status, outcome) = match &proposal {
-        Proposal::Sql { sql, .. } => {
-            let result = query::run(&pool, &schema, sql, &state.query_limits).await;
+    let (status, outcome, reply) = match &proposal {
+        Proposal::Sql { sql, explanation } => {
+            // Validated independently, exactly like a first question.
+            let result = query::run(&ctx.pool, &ctx.schema, sql, &state.query_limits).await;
             let status = match &result {
                 Ok(result) => {
                     tracing::info!(
@@ -116,10 +126,36 @@ async fn answer(
                     query_status(err)
                 }
             };
-            (status, Some(QueryOutcome::from_result(result)))
+            let reply = TurnReply::Sql {
+                sql: sql.clone(),
+                explanation: explanation.clone(),
+                outcome: TurnOutcome::from_result(&result),
+            };
+            (status, Some(QueryOutcome::from_result(result)), reply)
         }
-        Proposal::Clarification { .. } | Proposal::CannotAnswer { .. } => (StatusCode::OK, None),
+        Proposal::Clarification { question, .. } => (
+            StatusCode::OK,
+            None,
+            TurnReply::Clarification {
+                question: question.clone(),
+            },
+        ),
+        Proposal::CannotAnswer { explanation } => (
+            StatusCode::OK,
+            None,
+            TurnReply::CannotAnswer {
+                explanation: explanation.clone(),
+            },
+        ),
     };
+
+    let turn_number = state
+        .connections
+        .record_turn(ctx.conversation_id, question.to_owned(), reply)
+        .await;
+    if turn_number.is_none() {
+        tracing::info!("conversation changed while answering; turn not recorded");
+    }
 
     Ok((
         status,
@@ -127,6 +163,8 @@ async fn answer(
             question: question.to_owned(),
             proposal,
             outcome,
+            turn_number,
+            follow_up: ctx.history.is_some(),
         },
     ))
 }

@@ -180,11 +180,45 @@
   <p class="muted small">Connect a database above to start asking questions.</p>
   {% endif %}
 
+  {% if connection.is_some() && has_conversation %}
+  <div class="conversation" aria-labelledby="conversation-heading">
+    <div class="conversation-head">
+      <h3 id="conversation-heading">Conversation</h3>
+      <form method="post" action="/conversation/new">
+        <button class="button button-small button-secondary" type="submit">New conversation</button>
+      </form>
+    </div>
+    {% if !earlier_turns.is_empty() %}
+    <ol class="turns">
+      {% for turn in earlier_turns %}
+      <li class="turn">
+        <div class="turn-head">
+          <span class="turn-number">#{{ turn.number }}</span>
+          <span class="turn-question">{{ turn.question }}</span>
+          <span class="status {{ turn.status_class }}">{{ turn.status_label }}</span>
+        </div>
+        {% if let Some(note) = turn.note %}
+        <p class="turn-note muted small">{{ note }}</p>
+        {% endif %}
+        {% if let Some(sql) = turn.sql %}
+        <details class="turn-sql">
+          <summary>SQL</summary>
+          <pre class="sql"><code>{{ sql }}</code></pre>
+        </details>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ol>
+    {% endif %}
+    <p class="muted small">Follow-up questions use this conversation as context, for example <em>&ldquo;Only show those from Nairobi&rdquo;</em> or <em>&ldquo;Sort them by registration date&rdquo;</em>. Every new query is still checked on its own before it runs. Result rows are never sent to the AI model.</p>
+  </div>
+  {% endif %}
+
   <form class="ask-form" method="post" action="/ask">
     <fieldset{% if ai_model.is_none() || connection.is_none() %} disabled{% endif %}>
-      <label class="visually-hidden" for="question">Question</label>
+      <label class="visually-hidden" for="question">{% if has_conversation %}Follow-up question{% else %}Question{% endif %}</label>
       <textarea id="question" name="question" rows="3" maxlength="{{ max_question_chars }}" required
-                placeholder="e.g. Show me the five customers who have spent the most money.">{{ question_value }}</textarea>
+                placeholder="{% if has_conversation %}Ask a follow-up, e.g. Only show those from Nairobi.{% else %}e.g. Show me the five customers who have spent the most money.{% endif %}">{{ question_value }}</textarea>
       <div class="form-actions">
         <button class="button" type="submit">Ask</button>
       </div>
@@ -196,7 +230,10 @@
   <h2 id="results-heading">Results</h2>
   {% if let Some(answer) = answer %}
   <div class="answer">
-    <p class="answer-question"><span class="muted">You asked:</span> {{ answer.question }}</p>
+    <p class="answer-question">{% if let Some(number) = answer.turn_number %}<span class="turn-number">#{{ number }}</span> {% endif %}<span class="muted">You asked:</span> {{ answer.question }}</p>
+    {% if answer.follow_up %}
+    <p class="muted small follow-up-note">Follow-up: earlier questions in this conversation were used to interpret this one.</p>
+    {% endif %}
     {% match answer.proposal %}
     {% when Proposal::Sql with { sql, explanation } %}
     {% if let Some(outcome) = answer.outcome %}

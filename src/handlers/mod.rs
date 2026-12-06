@@ -6,6 +6,7 @@
 
 mod ask;
 mod connection;
+mod conversation;
 mod home;
 mod query_view;
 mod schema;
@@ -30,6 +31,7 @@ pub fn router(state: AppState, static_dir: &Path) -> Router {
         .route("/ask", post(ask::ask))
         .route("/connection", post(connection::connect))
         .route("/connection/disconnect", post(connection::disconnect))
+        .route("/conversation/new", post(conversation::new_conversation))
         .route("/schema/refresh", post(schema::refresh))
         .nest_service("/static", ServeDir::new(static_dir))
         .fallback(not_found)

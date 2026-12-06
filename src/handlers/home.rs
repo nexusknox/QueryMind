@@ -10,6 +10,7 @@ use super::query_view::QueryOutcome;
 use super::schema::SchemaView;
 use crate::AppState;
 use crate::connections::manager::ConnectionInfo;
+use crate::conversation::{Conversation, TurnOutcome, TurnReply};
 use crate::error::AppError;
 use crate::sql_generation::{MAX_QUESTION_CHARS, Proposal};
 
@@ -34,6 +35,11 @@ struct HomeTemplate {
     max_question_chars: usize,
     answer: Option<Answer>,
     ask_error: Option<String>,
+    /// Earlier turns of the conversation, oldest first. The turn shown in
+    /// full under Results is left out.
+    earlier_turns: Vec<TurnView>,
+    /// Whether the conversation has any turns (including the current one).
+    has_conversation: bool,
 }
 
 /// A question, what the model proposed for it and, for SQL proposals,
@@ -42,6 +48,57 @@ pub(super) struct Answer {
     pub question: String,
     pub proposal: Proposal,
     pub outcome: Option<QueryOutcome>,
+    /// Its number in the conversation, if it was recorded.
+    pub turn_number: Option<usize>,
+    /// Whether earlier turns were used as context.
+    pub follow_up: bool,
+}
+
+/// One earlier turn in the conversation list.
+struct TurnView {
+    number: usize,
+    question: String,
+    sql: Option<String>,
+    /// CSS class for the status badge.
+    status_class: &'static str,
+    status_label: String,
+    /// Clarifying question, explanation or failure reason.
+    note: Option<String>,
+}
+
+impl TurnView {
+    fn new(turn: &crate::conversation::Turn) -> Self {
+        let (sql, status_class, status_label, note) = match &turn.reply {
+            TurnReply::Sql { sql, outcome, .. } => {
+                let (class, note) = match outcome {
+                    TurnOutcome::Ran { .. } => ("status-ok", None),
+                    TurnOutcome::Rejected { reason } => ("status-rejected", Some(reason.clone())),
+                    TurnOutcome::Failed { reason } => ("status-failed", Some(reason.clone())),
+                };
+                (Some(sql.clone()), class, outcome.label(), note)
+            }
+            TurnReply::Clarification { question } => (
+                None,
+                "status-none",
+                "Asked to clarify".to_owned(),
+                Some(question.clone()),
+            ),
+            TurnReply::CannotAnswer { explanation } => (
+                None,
+                "status-none",
+                "Cannot answer".to_owned(),
+                Some(explanation.clone()),
+            ),
+        };
+        Self {
+            number: turn.number,
+            question: turn.question.clone(),
+            sql,
+            status_class,
+            status_label,
+            note,
+        }
+    }
 }
 
 /// One entry in the "available databases" list.
@@ -64,6 +121,9 @@ fn flash_message(code: Option<&str>) -> Option<&'static str> {
         "not_connected" => Some("No database was connected."),
         "schema_changed" => Some("Schema refreshed. Changes were found and are shown below."),
         "schema_unchanged" => Some("Schema refreshed. No changes since it was last read."),
+        "new_conversation" => {
+            Some("Started a new conversation. Earlier questions will no longer be used as context.")
+        }
         _ => None,
     }
 }
@@ -115,6 +175,16 @@ pub(super) async fn render(
         })
         .collect();
 
+    let conversation = state.connections.conversation().await;
+    let current_turn = view.answer.as_ref().and_then(|a| a.turn_number);
+    let earlier_turns = conversation
+        .iter()
+        .flat_map(Conversation::turns)
+        .filter(|turn| Some(turn.number) != current_turn)
+        .map(TurnView::new)
+        .collect();
+    let has_conversation = conversation.as_ref().is_some_and(|c| !c.is_empty());
+
     let page = HomeTemplate {
         title: "Home",
         connection,
@@ -128,6 +198,8 @@ pub(super) async fn render(
         max_question_chars: MAX_QUESTION_CHARS,
         answer: view.answer,
         ask_error: view.ask_error,
+        earlier_turns,
+        has_conversation,
     };
     Ok((status, Html(page.render()?)).into_response())
 }
