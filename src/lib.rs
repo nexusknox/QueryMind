@@ -4,6 +4,7 @@ pub mod ai;
 pub mod app_db;
 pub mod config;
 pub mod connections;
+pub mod conversation;
 pub mod error;
 pub mod handlers;
 pub mod query;
