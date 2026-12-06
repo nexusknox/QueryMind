@@ -8,6 +8,7 @@ use tokio::sync::RwLock;
 use super::allowed_dir::AllowedDir;
 use super::sqlite_file::open_read_only;
 use super::{ConnectionError, RefreshError};
+use crate::conversation::{Conversation, TurnReply};
 use crate::schema::{self, DatabaseSchema};
 
 /// The connected database: its read-only pool, display details and the
@@ -18,6 +19,21 @@ struct ActiveConnection {
     /// Shared via `Arc` so pages and (later) the AI prompt builder can hold
     /// on to the schema without copying it or keeping the lock.
     schema: Arc<DatabaseSchema>,
+    /// Questions asked about this database. Living inside the connection
+    /// means connecting, switching or disconnecting always discards it.
+    conversation: Conversation,
+}
+
+/// Everything needed to answer a question about the connected database,
+/// read under one lock so all of it belongs to the same database.
+pub struct AskContext {
+    pub pool: SqlitePool,
+    pub schema: Arc<DatabaseSchema>,
+    /// Identifies the conversation the context came from; pass it back to
+    /// [`ConnectionManager::record_turn`].
+    pub conversation_id: u64,
+    /// Earlier turns for the prompt, or `None` for the first question.
+    pub history: Option<String>,
 }
 
 /// Result of a successful schema refresh.
@@ -94,6 +110,7 @@ impl ConnectionManager {
             info: info.clone(),
             pool,
             schema: Arc::new(schema),
+            conversation: Conversation::new(),
         };
         // `replace` swaps in the new connection and hands back the old one.
         // The write guard is a temporary, dropped at the end of this
@@ -187,6 +204,54 @@ impl ConnectionManager {
             .await
             .as_ref()
             .map(|c| (c.pool.clone(), Arc::clone(&c.schema)))
+    }
+
+    /// Pool, schema and conversation history for answering a question.
+    pub async fn ask_context(&self) -> Option<AskContext> {
+        self.active.read().await.as_ref().map(|c| AskContext {
+            pool: c.pool.clone(),
+            schema: Arc::clone(&c.schema),
+            conversation_id: c.conversation.id(),
+            history: c.conversation.prompt_context(),
+        })
+    }
+
+    /// Adds a turn to the conversation, but only if `conversation_id` is
+    /// still the current conversation. If the user started a new
+    /// conversation or switched databases while the model was answering,
+    /// the turn is dropped rather than attached to the wrong one.
+    /// Returns the turn number when it was recorded.
+    pub async fn record_turn(
+        &self,
+        conversation_id: u64,
+        question: String,
+        reply: TurnReply,
+    ) -> Option<usize> {
+        let mut guard = self.active.write().await;
+        let active = guard.as_mut()?;
+        (active.conversation.id() == conversation_id)
+            .then(|| active.conversation.push(question, reply))
+    }
+
+    /// Starts a new, empty conversation. Returns `false` if no database is
+    /// connected.
+    pub async fn new_conversation(&self) -> bool {
+        match self.active.write().await.as_mut() {
+            Some(active) => {
+                active.conversation = Conversation::new();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// A copy of the current conversation, if connected.
+    pub async fn conversation(&self) -> Option<Conversation> {
+        self.active
+            .read()
+            .await
+            .as_ref()
+            .map(|c| c.conversation.clone())
     }
 
     /// A handle to the current read-only pool, if connected. Cloning a
@@ -388,6 +453,65 @@ mod tests {
             manager.refresh_schema().await,
             Err(RefreshError::NotConnected)
         ));
+        cleanup(&dir).await;
+    }
+
+    fn reply() -> TurnReply {
+        TurnReply::CannotAnswer {
+            explanation: "nothing".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn conversation_follows_the_connection() {
+        let (manager, dir) = setup("conversation").await;
+        create_db(&dir.join("shop.db"), "customers").await;
+        create_db(&dir.join("sales.sqlite"), "orders").await;
+        assert!(manager.ask_context().await.is_none());
+        assert!(!manager.new_conversation().await);
+
+        manager.connect("shop.db").await.unwrap();
+        let ctx = manager.ask_context().await.unwrap();
+        assert!(ctx.history.is_none());
+        assert_eq!(
+            manager
+                .record_turn(ctx.conversation_id, "first".into(), reply())
+                .await,
+            Some(1)
+        );
+        let ctx = manager.ask_context().await.unwrap();
+        assert!(ctx.history.unwrap().contains("Question: first"));
+
+        // Refreshing the schema keeps the conversation.
+        manager.refresh_schema().await.unwrap();
+        assert!(!manager.conversation().await.unwrap().is_empty());
+
+        // Switching databases starts a fresh one.
+        manager.connect("sales.sqlite").await.unwrap();
+        assert!(manager.conversation().await.unwrap().is_empty());
+        assert_ne!(
+            manager.ask_context().await.unwrap().conversation_id,
+            ctx.conversation_id
+        );
+
+        manager.disconnect().await;
+        assert!(manager.conversation().await.is_none());
+        cleanup(&dir).await;
+    }
+
+    #[tokio::test]
+    async fn late_turns_are_not_added_to_a_new_conversation() {
+        let (manager, dir) = setup("conversation-late").await;
+        create_db(&dir.join("shop.db"), "customers").await;
+        manager.connect("shop.db").await.unwrap();
+
+        let old = manager.ask_context().await.unwrap().conversation_id;
+        assert!(manager.new_conversation().await);
+        assert_eq!(manager.record_turn(old, "late".into(), reply()).await, None);
+        assert!(manager.conversation().await.unwrap().is_empty());
+
+        manager.disconnect().await;
+        assert_eq!(manager.record_turn(old, "late".into(), reply()).await, None);
         cleanup(&dir).await;
     }
 
