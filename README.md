@@ -9,8 +9,8 @@ It is built with Axum, SQLx and Askama and works with any OpenAI-compatible
 AI provider, including OpenAI or a locally hosted model.
 
 > **Status:** in development. Connecting databases, browsing their schema,
-> turning questions into SQL and safely running that SQL work today. Richer
-> result views, follow-up questions and query history are planned.
+> turning questions into SQL, safely running that SQL and presenting the
+> results work today. Follow-up questions and query history are planned.
 > QueryMind has no login yet, so run it only on your own machine.
 
 ## Features
@@ -26,6 +26,10 @@ AI provider, including OpenAI or a locally hosted model.
 - **Strictly read-only** — every generated query is checked before it runs,
   and anything other than a single `SELECT` is rejected with an explanation
   (see [How queries are kept safe](#how-queries-are-kept-safe)).
+- **Readable results** — a summary of each run (status, rows, time), a
+  *Copy SQL* button, and a results table that shows each SQLite type
+  distinctly, collapses long text, and scrolls sideways for wide results on
+  phones and desktops alike (see [Reading the results](#reading-the-results)).
 - **Resource limits** — queries are stopped after a time limit, and results
   are capped by row count and total size.
 - **Privacy** — the AI model only receives the database structure (table and
@@ -60,7 +64,7 @@ AI provider, including OpenAI or a locally hosted model.
 
 3. Open <http://127.0.0.1:4000>.
 
-Run the command from the project root so the `static/` folder (CSS) is found.
+Run the command from the project root so the `static/` folder (CSS and JavaScript) is found.
 QueryMind's own data is stored in `data/querymind.db`, created automatically.
 
 ## Using QueryMind
@@ -73,19 +77,43 @@ QueryMind's own data is stored in `data/querymind.db`, created automatically.
    *Refresh schema*.
 3. **Ask a question:** type something like *"Which five customers spent the
    most last month?"* and press *Ask*. QueryMind shows one of:
-   - the generated SQL, an explanation, and the **result table** with the
-     number of rows and how long the query took;
-   - **Query rejected** if the SQL was not a single read-only `SELECT` over
+   - a summary (**Succeeded**, rows returned, execution time), the
+     generated SQL with a *Copy SQL* button, an explanation, and the
+     **results table**;
+   - **Rejected — not run** if the SQL was not a single read-only `SELECT` over
      tables in the database — it is never run, and the reason is shown;
-   - **The query could not be completed** if it ran too long, built a value
-     over the size limit, or SQLite reported an error (e.g. a misspelt
-     column);
+   - **Failed** (*The query could not be completed*) if it ran too long,
+     built a value over the size limit, or SQLite reported an error (e.g. a
+     misspelt column), together with a suggestion of what to try next;
    - a clarifying question if yours was ambiguous, or an explanation of why
      the database can't answer it.
 
    If a result has more rows than the limit, the first rows are shown with a
    note; add "top 10" or similar to your question to narrow it.
-4. **Switch or disconnect** with the controls at the top of the page.
+4. **Copy the SQL** with *Copy SQL* to reuse it elsewhere. Without
+   JavaScript the button is hidden; select the SQL and copy it by hand.
+5. **Switch or disconnect** with the controls at the top of the page.
+
+## Reading the results
+
+| What you see                  | Meaning                                                    |
+|-------------------------------|------------------------------------------------------------|
+| `NULL` in small grey italics  | A real SQL `NULL` (the text "NULL" is shown as normal text) |
+| `(empty)` in grey italics     | An empty string                                            |
+| Right-aligned numbers         | `INTEGER` values; `REAL` values always show a decimal point (`20.0`) |
+| `BLOB · 1.2 KB`               | Binary data; only its size is shown                        |
+| Text ending in `…` with *show all* | Long or multi-line text; click to expand the full value |
+
+- Under each column name is the type of the values it holds: `integer`,
+  `real`, `number` (integers and reals), `text`, `blob`, `null` (only NULLs)
+  or `mixed`.
+- The `#` column numbers the rows and stays visible while scrolling sideways.
+- Wide tables scroll sideways (shadows at the edges show there is more), and
+  the header stays visible when scrolling down a long result.
+- Results are capped by `QUERYMIND_MAX_ROWS` and `QUERYMIND_MAX_RESULT_KB`;
+  when a cap is reached the row count says *(limit reached)* and a note
+  explains how to narrow the question.
+- All values are HTML-escaped, so data that looks like HTML is shown as text.
 
 ## How queries are kept safe
 
@@ -130,7 +158,7 @@ All settings are environment variables and are optional.
 | `QUERYMIND_DATABASES_DIR`   | `databases`                 | Folder of databases you can connect to          |
 | `QUERYMIND_BIND_ADDR`       | `127.0.0.1:4000`            | Address and port to listen on                   |
 | `QUERYMIND_DATABASE_PATH`   | `data/querymind.db`         | QueryMind's own database                        |
-| `QUERYMIND_STATIC_DIR`      | `static`                    | Folder with CSS files                           |
+| `QUERYMIND_STATIC_DIR`      | `static`                    | Folder with CSS and JavaScript files            |
 | `RUST_LOG`                  | `querymind=info,tower_http=info` | Log level filter                           |
 
 `QUERYMIND_AI_BASE_URL` must use `https://`, except for addresses on your own
@@ -159,8 +187,8 @@ src/
   ai.rs         OpenAI-compatible API client
   sql_generation.rs  prompt building and checking the model's reply
   query/        SQL validation, the SQLite authorizer and limited execution
-  handlers/     routes and request handlers
+  handlers/     routes and request handlers (query_view.rs formats results)
 templates/      Askama HTML templates
-static/         CSS
+static/         CSS and the copy-to-clipboard script
 tests/          integration tests
 ```
