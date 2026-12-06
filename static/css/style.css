@@ -255,7 +255,7 @@ textarea { resize: vertical; }
 .result-table th { position: sticky; top: 0; background: var(--surface, #fff); font-weight: 600; white-space: nowrap; }
 .result-table tbody th { position: static; font-weight: normal; }
 .result-table tbody tr:last-child td, .result-table tbody tr:last-child th { border-bottom: 0; }
-.result-table tbody tr:nth-child(even) td, .result-table tbody tr:nth-child(even) th { background: #fafbfc; }
+.result-table tbody tr:hover td { background: rgba(79, 70, 229, 0.04); }
 
 /* Row numbers stay visible while scrolling sideways. */
 .result-table .row-num {
@@ -304,3 +304,27 @@ textarea { resize: vertical; }
 .sql-header h3 { margin: 0; }
 .button-small { padding: 4px 10px; font-size: 0.85rem; }
 .sql-header + .sql { margin-top: 8px; }
+
+/* Wide tables: soft shadows at the edges show there is more to scroll to. */
+.table-scroll {
+  -webkit-overflow-scrolling: touch;
+  background:
+    linear-gradient(to right, var(--surface) 30%, rgba(255, 255, 255, 0)) left center / 40px 100% no-repeat local,
+    linear-gradient(to left, var(--surface) 30%, rgba(255, 255, 255, 0)) right center / 40px 100% no-repeat local,
+    radial-gradient(farthest-side at 0 50%, rgba(0, 0, 0, 0.14), rgba(0, 0, 0, 0)) left center / 12px 100% no-repeat scroll,
+    radial-gradient(farthest-side at 100% 50%, rgba(0, 0, 0, 0.14), rgba(0, 0, 0, 0)) right center / 12px 100% no-repeat scroll;
+}
+.table-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.scroll-hint { display: none; margin: 0 0 6px; }
+
+@media (max-width: 560px) {
+  .copy-button { width: auto; }
+  .result-summary { gap: 6px 18px; padding: 8px 10px; }
+  .result-summary dd { font-size: 0.92rem; }
+  .scroll-hint { display: block; }
+  .table-scroll { max-height: 70vh; }
+  .result-table { font-size: 0.82rem; }
+  .result-table th, .result-table td { padding: 5px 8px; max-width: 26ch; }
+  .long-text .full-text { min-width: 22ch; }
+  .sql { font-size: 0.82rem; }
+}

@@ -234,7 +234,10 @@
     {% if result.rows.is_empty() %}
     <p class="muted">The query ran but returned no rows.</p>
     {% endif %}
-    <div class="table-scroll">
+    {% if result.columns.len() > 3 %}
+    <p class="scroll-hint muted small">Scroll sideways to see all {{ result.columns.len() }} columns.</p>
+    {% endif %}
+    <div class="table-scroll" tabindex="0" role="region" aria-label="Query results">
       <table class="result-table">
         <thead>
           <tr>
