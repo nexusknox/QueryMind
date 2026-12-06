@@ -89,6 +89,18 @@ async fn serves_stylesheet() {
 }
 
 #[tokio::test]
+async fn serves_copy_script() {
+    let (app, dir) = test_app("js").await;
+    let (status, content_type, body) = get(app, "/static/js/copy.js").await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert!(content_type.contains("javascript"), "{content_type}");
+    assert!(body.contains("data-copy-target"));
+
+    let _ = tokio::fs::remove_dir_all(dir).await;
+}
+
+#[tokio::test]
 async fn unknown_route_returns_html_404() {
     let (app, dir) = test_app("404").await;
     let (status, content_type, body) = get(app, "/does-not-exist").await;

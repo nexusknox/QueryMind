@@ -741,3 +741,129 @@ async fn databases_without_tables_are_answered_locally() {
 
     app.cleanup().await;
 }
+
+#[tokio::test]
+async fn results_show_the_full_summary_and_a_copy_button() {
+    let (app, mock) = TestApp::with_mock("summary").await;
+    app.connect_shop().await;
+
+    let (status, body) =
+        ask_with_sql(&app, &mock, "SELECT id, name FROM customers ORDER BY id").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // Question, status, rows, time, SQL, explanation and table are all there.
+    assert!(body.contains("You asked:"), "{body}");
+    assert!(
+        body.contains(r#"<span class="status status-ok">Succeeded</span>"#),
+        "{body}"
+    );
+    assert!(
+        body.contains("<dt>Rows returned</dt><dd>2 rows</dd>"),
+        "{body}"
+    );
+    assert!(body.contains("<dt>Execution time</dt><dd>"), "{body}");
+    assert!(body.contains(" ms</dd>"), "{body}");
+    assert!(
+        body.contains(
+            r#"<code id="generated-sql">SELECT id, name FROM customers ORDER BY id</code>"#
+        ),
+        "{body}"
+    );
+    assert!(body.contains("<h3>Explanation</h3>"), "{body}");
+    assert!(body.contains("Test query."), "{body}");
+    // The copy button targets the SQL and starts hidden until the script runs.
+    assert!(
+        body.contains(r#"data-copy-target="generated-sql" hidden>Copy SQL</button>"#),
+        "{body}"
+    );
+    assert!(body.contains(r#"<script src="/static/js/copy.js" defer></script>"#));
+    // Row numbers and column types.
+    assert!(
+        body.contains(r#"<th scope="row" class="row-num">2</th>"#),
+        "{body}"
+    );
+    assert!(
+        body.contains(r#"id<span class="col-kind">integer</span>"#),
+        "{body}"
+    );
+    assert!(
+        body.contains(r#"name<span class="col-kind">text</span>"#),
+        "{body}"
+    );
+
+    app.cleanup().await;
+}
+
+#[tokio::test]
+async fn every_sqlite_type_is_displayed_distinctly() {
+    let (app, mock) = TestApp::with_mock("types").await;
+    app.connect_shop().await;
+
+    let long = format!("<script>alert(1)</script>{}", "lorem ipsum ".repeat(30));
+    let sql = format!(
+        "SELECT NULL AS missing, 7 AS whole, 2.0 AS fraction, 'NULL' AS word, '' AS blank, \
+         X'00FF10' AS bytes, '{long}' AS essay, 'line one\nline two' AS lines"
+    );
+    let (status, body) = ask_with_sql(&app, &mock, &sql).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    assert!(body.contains(r#"<td class="null">NULL</td>"#), "{body}");
+    assert!(body.contains(r#"<td class="integer">7</td>"#), "{body}");
+    // A REAL never looks like an INTEGER.
+    assert!(body.contains(r#"<td class="real">2.0</td>"#), "{body}");
+    // The text "NULL" is not styled as a real NULL.
+    assert!(body.contains(r#"<td class="text">NULL</td>"#), "{body}");
+    assert!(
+        body.contains(r#"<td class="empty" title="Empty text">(empty)</td>"#),
+        "{body}"
+    );
+    assert!(body.contains("BLOB · 3 B"), "{body}");
+    assert!(body.contains("Binary data, 3 bytes (not shown)"), "{body}");
+    // Long text is collapsed, still complete, and escaped.
+    assert!(body.contains(r#"<details class="long-text">"#), "{body}");
+    assert!(body.contains("show all"), "{body}");
+    assert!(body.contains("lorem ipsum lorem ipsum"), "{body}");
+    assert!(!body.contains("<script>alert(1)</script>"), "{body}");
+    assert!(
+        body.contains(r#"class="full-text">&#60;script&#62;alert(1)&#60;/script&#62;"#),
+        "{body}"
+    );
+    // Short multi-line text stays as-is (shown with its line break by CSS).
+    assert!(
+        body.contains("<td class=\"text\">line one\nline two</td>"),
+        "{body}"
+    );
+    // Many columns get the sideways-scrolling hint.
+    assert!(
+        body.contains("Scroll sideways to see all 8 columns."),
+        "{body}"
+    );
+
+    app.cleanup().await;
+}
+
+#[tokio::test]
+async fn failures_show_their_status_and_what_to_try() {
+    let (app, mock) = TestApp::with_mock("failure-status").await;
+    app.connect_shop().await;
+
+    let (_, body) = ask_with_sql(&app, &mock, "DELETE FROM customers").await;
+    assert!(
+        body.contains(r#"<span class="status status-rejected">Rejected &mdash; not run</span>"#),
+        "{body}"
+    );
+    assert!(!body.contains("Rows returned"), "{body}");
+    // The rejected SQL is still shown so it can be read and copied.
+    assert!(
+        body.contains(r#"<code id="generated-sql">DELETE FROM customers</code>"#),
+        "{body}"
+    );
+
+    let (_, body) = ask_with_sql(&app, &mock, "SELECT email FROM customers").await;
+    assert!(
+        body.contains(r#"<span class="status status-failed">Failed</span>"#),
+        "{body}"
+    );
+    assert!(body.contains("using names from the schema below"), "{body}");
+
+    app.cleanup().await;
+}
