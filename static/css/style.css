@@ -328,3 +328,24 @@ textarea { resize: vertical; }
   .long-text .full-text { min-width: 22ch; }
   .sql { font-size: 0.82rem; }
 }
+
+/* Conversation: earlier questions above the question box. */
+.conversation { margin: 4px 0 16px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.conversation-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.conversation-head h3 { margin: 0; }
+.turns { list-style: none; margin: 10px 0; padding: 0; display: grid; gap: 8px; }
+.turn { padding: 8px 0; border-top: 1px solid var(--border); }
+.turn:first-child { border-top: 0; }
+.turn-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; }
+.turn-number { font-variant-numeric: tabular-nums; color: var(--muted); font-size: 0.85rem; }
+.turn-question { flex: 1 1 20ch; overflow-wrap: anywhere; }
+.turn-note { margin: 4px 0 0; overflow-wrap: anywhere; }
+.turn-sql { margin-top: 4px; }
+.turn-sql summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
+.turn-sql .sql { margin-top: 6px; }
+.follow-up-note { margin-top: -4px; }
+
+@media (max-width: 560px) {
+  .conversation { padding: 10px; }
+  .conversation-head .button { width: auto; }
+}
