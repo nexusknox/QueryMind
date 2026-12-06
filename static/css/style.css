@@ -282,3 +282,25 @@ textarea { resize: vertical; }
 .long-text .hide-all, .long-text[open] .show-all, .long-text[open] .preview { display: none; }
 .long-text[open] .hide-all { display: inline; }
 .long-text .full-text { white-space: pre-wrap; margin-top: 6px; max-height: 20em; overflow-y: auto; min-width: 30ch; }
+
+[hidden] { display: none !important; }
+
+/* Summary of the query run. */
+.result-summary {
+  display: flex; flex-wrap: wrap; gap: 8px 28px;
+  margin: 12px 0 4px; padding: 10px 14px;
+  background: var(--code-bg); border-radius: 6px;
+}
+.result-summary div { min-width: 0; }
+.result-summary dt { font-size: 0.75rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.result-summary dd { margin: 2px 0 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+.status { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 0.85rem; }
+.status-ok { background: #e3f6e8; color: #1d6b34; }
+.status-rejected { background: #fff3d6; color: #7a4f00; }
+.status-failed { background: #fdecec; color: #8f1d1d; }
+
+/* Generated SQL heading with its copy button. */
+.sql-header { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; margin-top: 16px; }
+.sql-header h3 { margin: 0; }
+.button-small { padding: 4px 10px; font-size: 0.85rem; }
+.sql-header + .sql { margin-top: 8px; }

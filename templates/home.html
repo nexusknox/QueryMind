@@ -199,16 +199,35 @@
     <p class="answer-question"><span class="muted">You asked:</span> {{ answer.question }}</p>
     {% match answer.proposal %}
     {% when Proposal::Sql with { sql, explanation } %}
-    <h3>Generated SQL</h3>
-    <pre class="sql"><code>{{ sql }}</code></pre>
+    {% if let Some(outcome) = answer.outcome %}
+    <dl class="result-summary">
+      {% match outcome %}
+      {% when QueryOutcome::Ran with (result) %}
+      <div><dt>Status</dt><dd><span class="status status-ok">Succeeded</span></dd></div>
+      <div><dt>Rows returned</dt><dd>{{ result.row_count }}</dd></div>
+      <div><dt>Execution time</dt><dd>{{ result.elapsed }}</dd></div>
+      {% when QueryOutcome::Rejected with (message) %}
+      <div><dt>Status</dt><dd><span class="status status-rejected">Rejected &mdash; not run</span></dd></div>
+      {% when QueryOutcome::Failed with { message, hint } %}
+      <div><dt>Status</dt><dd><span class="status status-failed">Failed</span></dd></div>
+      {% endmatch %}
+    </dl>
+    {% endif %}
+    <div class="sql-header">
+      <h3>Generated SQL</h3>
+      <button type="button" class="button button-small copy-button" data-copy-target="generated-sql" hidden>Copy SQL</button>
+      <span class="copy-status muted small" role="status" aria-live="polite"></span>
+    </div>
+    <pre class="sql"><code id="generated-sql">{{ sql }}</code></pre>
     {% if !explanation.is_empty() %}
+    <h3>Explanation</h3>
     <p class="explanation">{{ explanation }}</p>
     {% endif %}
     {% if let Some(outcome) = answer.outcome %}
     {% match outcome %}
     {% when QueryOutcome::Ran with (result) %}
-    <h3>Result</h3>
-    <p class="muted small">{{ result.row_count }} &middot; {{ result.elapsed }} &middot; checked as a read-only query before running</p>
+    <h3>Results</h3>
+    <p class="muted small">Checked as a single read-only query before running.</p>
     {% if let Some(note) = result.truncated %}
     <p class="notice">{{ note }}</p>
     {% endif %}

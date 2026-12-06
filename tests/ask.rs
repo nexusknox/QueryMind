@@ -301,7 +301,7 @@ async fn proposed_sql_is_validated_and_run() {
         "{body}"
     );
     // The query ran and its rows are shown, biggest spender first.
-    assert!(body.contains("<h3>Result</h3>"), "{body}");
+    assert!(body.contains("<h3>Results</h3>"), "{body}");
     assert!(body.contains("2 rows"), "{body}");
     assert!(
         body.contains(r#"<th scope="col">spent<span class="col-kind">"#),
@@ -371,7 +371,7 @@ async fn destructive_sql_from_the_model_is_never_executed() {
     assert!(body.contains("DELETE FROM customers"));
     assert!(body.contains("Query rejected"), "{body}");
     assert!(body.contains("a DELETE statement"), "{body}");
-    assert!(!body.contains("<h3>Result</h3>"), "{body}");
+    assert!(!body.contains("<h3>Results</h3>"), "{body}");
     assert_eq!(app.customer_count().await, 2);
 
     app.cleanup().await;
