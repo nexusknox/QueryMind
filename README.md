@@ -10,8 +10,7 @@ AI provider, including OpenAI or a locally hosted model.
 
 > **Status:** in development. Connecting databases, browsing their schema,
 > turning questions into SQL, safely running that SQL, presenting the
-> results and follow-up questions work today. Saved query history is
-> planned.
+> results, follow-up questions and a saved query history work today.
 > QueryMind has no login yet, so run it only on your own machine.
 
 ## Features
@@ -35,6 +34,9 @@ AI provider, including OpenAI or a locally hosted model.
   *Copy SQL* button, and a results table that shows each SQLite type
   distinctly, collapses long text, and scrolls sideways for wide results on
   phones and desktops alike (see [Reading the results](#reading-the-results)).
+- **Query history** — every question is saved with its SQL, status,
+  database and any error. Review past questions, reopen one to run its SQL
+  again, copy the SQL, or delete entries (see [Query history](#query-history)).
 - **Resource limits** — queries are stopped after a time limit, and results
   are capped by row count and total size.
 - **Privacy** — the AI model only receives the database structure (table and
@@ -107,6 +109,8 @@ QueryMind's own data is stored in `data/querymind.db`, created automatically.
    JavaScript the button is hidden; select the SQL and copy it by hand.
 7. **Switch or disconnect** with the controls at the top of the page.
    This also starts a new conversation.
+8. **Look back** under *History* in the header: every question you have
+   asked is listed there, newest first.
 
 ## Conversations and follow-up questions
 
@@ -140,6 +144,45 @@ How it works:
 - **Lifetime:** conversations are kept in memory, show up to the last 50
   questions, and are lost when QueryMind restarts. Saved history is
   planned for a later version.
+
+## Query history
+
+Every question asked about a connected database is saved in QueryMind's
+own database (`QUERYMIND_DATABASE_PATH`), so the history survives
+restarts. Each entry records:
+
+- the question,
+- the generated SQL (if the model wrote any) and its explanation,
+- when it was asked (UTC),
+- the status: *Succeeded*, *Rejected*, *Failed*, *Asked to clarify*,
+  *Cannot answer* or *AI error*,
+- the database file it was asked about,
+- the error message for rejected or failed queries and AI errors, and the
+  row count and time for queries that ran.
+
+**Result rows are never saved**, because they may hold private data and
+can be large. Questions asked with no database connected, or rejected
+before reaching the AI model (e.g. an empty question), are not saved.
+
+On the **History** page (`/history`) you can:
+
+- **review** past questions, 25 per page, each with its status, database
+  and time, and expand *SQL* to see the query;
+- **copy** a saved query with *Copy SQL*;
+- **reopen** an entry with *Open*. Its page shows the full question, SQL,
+  explanation and any error, plus:
+  - *Run this query again*: checks the saved SQL again with the same
+    validation as a new query and runs it on the current contents of the
+    database. The original database must be connected. Each run is saved as
+    a new history entry. Saved SQL is never trusted just because it ran
+    before.
+  - *Ask again*: sends the question to the AI model for a fresh answer.
+- **delete** one entry with *Delete*, or everything with *Delete all
+  history* (tick the confirmation box first).
+
+The newest 1,000 entries are kept; older ones are removed automatically.
+Each saved run is also written to the server log (entry id, status and
+database name; never the question text).
 
 ## Reading the results
 
@@ -234,6 +277,7 @@ src/
   ai.rs         OpenAI-compatible API client
   sql_generation.rs  prompt building and checking the model's reply
   conversation.rs    conversation history and the context sent with follow-ups
+  history.rs    saved query history in QueryMind's own database
   query/        SQL validation, the SQLite authorizer and limited execution
   handlers/     routes and request handlers (query_view.rs formats results)
 templates/      Askama HTML templates
