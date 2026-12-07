@@ -11,14 +11,18 @@
 
 use sqlx::{SqliteConnection, SqlitePool};
 
-use super::{Column, DatabaseSchema, ForeignKey, Index, IndexOrigin, TableKind, TableSchema};
+use super::{
+    Column, DatabaseSchema, ForeignKey, Index, IndexOrigin, InspectError, MAX_SCHEMA_COLUMNS,
+    MAX_SCHEMA_OBJECTS, TableKind, TableSchema,
+};
 
 /// Tables and views, skipping SQLite's own `sqlite_*` tables.
 const LIST_TABLES: &str = r"
     SELECT name, type, COALESCE(sql, '')
     FROM sqlite_master
     WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite\_%' ESCAPE '\'
-    ORDER BY name COLLATE NOCASE";
+    ORDER BY name COLLATE NOCASE
+    LIMIT ?";
 
 /// `notnull` is an SQL keyword, hence the quotes.
 const LIST_COLUMNS: &str = r#"
@@ -49,16 +53,33 @@ const LIST_INDEX_COLUMNS: &str = "
 /// All queries run inside one read transaction, so the result is a
 /// consistent snapshot even if another program alters the database while
 /// it is being inspected.
-pub async fn inspect(pool: &SqlitePool) -> Result<DatabaseSchema, sqlx::Error> {
+///
+/// Fails with [`InspectError::TooManyObjects`] or
+/// [`InspectError::TooManyColumns`] when the catalog is larger than
+/// QueryMind is willing to hold in memory; only one object past the limit
+/// is ever read before giving up.
+pub async fn inspect(pool: &SqlitePool) -> Result<DatabaseSchema, InspectError> {
     let mut tx = pool.begin().await?;
 
-    let entries: Vec<(String, String, String)> =
-        sqlx::query_as(LIST_TABLES).fetch_all(&mut *tx).await?;
+    // One extra row tells "exactly at the limit" apart from "over it".
+    let entries: Vec<(String, String, String)> = sqlx::query_as(LIST_TABLES)
+        .bind(MAX_SCHEMA_OBJECTS as i64 + 1)
+        .fetch_all(&mut *tx)
+        .await?;
+    if entries.len() > MAX_SCHEMA_OBJECTS {
+        return Err(InspectError::TooManyObjects);
+    }
 
     let mut tables = Vec::with_capacity(entries.len());
+    let mut total_columns = 0;
     for (name, kind, sql) in entries {
         let kind = table_kind(&kind, &sql);
-        tables.push(inspect_table(&mut tx, name, kind).await);
+        let table = inspect_table(&mut tx, name, kind).await;
+        total_columns += table.columns.len();
+        if total_columns > MAX_SCHEMA_COLUMNS {
+            return Err(InspectError::TooManyColumns);
+        }
+        tables.push(table);
     }
 
     // Nothing was changed; rolling back just ends the read transaction.

@@ -28,6 +28,7 @@ pub async fn refresh(State(state): State<AppState>) -> Result<Response, AppError
             tracing::warn!(error = %err, detail = ?detail, "schema refresh failed");
             let status = match err {
                 RefreshError::ConnectionChanged => StatusCode::CONFLICT,
+                RefreshError::TooLarge { .. } => StatusCode::UNPROCESSABLE_ENTITY,
                 _ => StatusCode::INTERNAL_SERVER_ERROR,
             };
             home::render(

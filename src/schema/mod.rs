@@ -13,6 +13,25 @@ mod inspect;
 
 pub use inspect::inspect;
 
+/// Most tables and views QueryMind will read from one database. Every
+/// object is held in memory, shown on the page and described to the AI
+/// model, so a file with an enormous catalog is refused rather than
+/// allowed to exhaust memory.
+pub const MAX_SCHEMA_OBJECTS: usize = 1_000;
+/// Most columns, across all tables and views, QueryMind will read.
+pub const MAX_SCHEMA_COLUMNS: usize = 20_000;
+
+/// Why a schema could not be read.
+#[derive(Debug, thiserror::Error)]
+pub enum InspectError {
+    #[error(transparent)]
+    Sqlite(#[from] sqlx::Error),
+    #[error("the database has more than {MAX_SCHEMA_OBJECTS} tables and views")]
+    TooManyObjects,
+    #[error("the database has more than {MAX_SCHEMA_COLUMNS} columns in total")]
+    TooManyColumns,
+}
+
 /// Everything discovered about one database.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DatabaseSchema {

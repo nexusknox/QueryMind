@@ -311,3 +311,64 @@ async fn connection_routes_require_post() {
     }
     app.cleanup().await;
 }
+
+/// Creates a database at `path` by running `script` (test-generated SQL).
+async fn create_db_with(path: &Path, script: String) {
+    let options = SqliteConnectOptions::new()
+        .filename(path)
+        .create_if_missing(true);
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await
+        .unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(script))
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn databases_with_too_many_tables_are_refused() {
+    let app = TestApp::new("too-many-tables").await;
+    let script: String = (0..=querymind::schema::MAX_SCHEMA_OBJECTS)
+        .map(|i| format!("CREATE TABLE t{i} (id INTEGER);"))
+        .collect();
+    create_db_with(&app.databases().join("huge.db"), script).await;
+
+    let (status, _, body) = app.connect("huge.db").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body.contains("is too large for QueryMind"), "{body}");
+    assert!(app.connections.current().await.is_none());
+    app.cleanup().await;
+}
+
+#[tokio::test]
+async fn databases_with_too_many_columns_are_refused() {
+    let app = TestApp::new("too-many-columns").await;
+    // 11 tables of 2,000 columns (SQLite's default maximum) is 22,000.
+    let columns: Vec<String> = (0..2000).map(|c| format!("c{c} INTEGER")).collect();
+    let columns = columns.join(", ");
+    let script: String = (0..11)
+        .map(|t| format!("CREATE TABLE wide{t} ({columns});"))
+        .collect();
+    create_db_with(&app.databases().join("wide.db"), script).await;
+
+    let (status, _, body) = app.connect("wide.db").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body.contains("columns in total"), "{body}");
+    app.cleanup().await;
+}
+
+#[tokio::test]
+async fn a_database_at_the_table_limit_still_connects() {
+    let app = TestApp::new("table-limit").await;
+    let script: String = (0..querymind::schema::MAX_SCHEMA_OBJECTS)
+        .map(|i| format!("CREATE TABLE t{i} (id INTEGER);"))
+        .collect();
+    create_db_with(&app.databases().join("big.db"), script).await;
+    let (status, _, _) = app.connect("big.db").await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    app.cleanup().await;
+}

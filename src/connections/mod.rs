@@ -45,6 +45,12 @@ pub enum ConnectionError {
         #[source]
         source: sqlx::Error,
     },
+    #[error(
+        "\"{name}\" is too large for QueryMind: it supports up to {} tables and views and {} columns in total.",
+        crate::schema::MAX_SCHEMA_OBJECTS,
+        crate::schema::MAX_SCHEMA_COLUMNS
+    )]
+    SchemaTooLarge { name: String },
     #[error("Could not read \"{name}\".")]
     Io {
         name: String,
@@ -69,6 +75,12 @@ pub enum RefreshError {
     },
     #[error("The database was switched while its schema was being refreshed. Please try again.")]
     ConnectionChanged,
+    #[error(
+        "\"{name}\" has grown too large for QueryMind: it supports up to {} tables and views and {} columns in total. The previous schema is still shown.",
+        crate::schema::MAX_SCHEMA_OBJECTS,
+        crate::schema::MAX_SCHEMA_COLUMNS
+    )]
+    TooLarge { name: String },
 }
 
 impl ConnectionError {

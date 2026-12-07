@@ -68,7 +68,8 @@ fn status_for(err: &ConnectionError) -> StatusCode {
         | ConnectionError::NotAFile(_)
         | ConnectionError::NotSqlite(_)
         | ConnectionError::Unreadable { .. }
-        | ConnectionError::SchemaUnreadable { .. } => StatusCode::UNPROCESSABLE_ENTITY,
+        | ConnectionError::SchemaUnreadable { .. }
+        | ConnectionError::SchemaTooLarge { .. } => StatusCode::UNPROCESSABLE_ENTITY,
         ConnectionError::Io { .. } => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }

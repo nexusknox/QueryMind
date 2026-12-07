@@ -9,7 +9,7 @@ use super::allowed_dir::AllowedDir;
 use super::sqlite_file::open_read_only;
 use super::{ConnectionError, RefreshError};
 use crate::conversation::{Conversation, TurnReply};
-use crate::schema::{self, DatabaseSchema};
+use crate::schema::{self, DatabaseSchema, InspectError};
 
 /// The connected database: its read-only pool, display details and the
 /// schema discovered when it was connected (or last refreshed).
@@ -95,11 +95,16 @@ impl ConnectionManager {
         let (pool, connected_at) = open_read_only(&file).await?;
         let schema = match schema::inspect(&pool).await {
             Ok(schema) => schema,
-            Err(source) => {
+            Err(err) => {
                 pool.close().await;
-                return Err(ConnectionError::SchemaUnreadable {
-                    name: file.name,
-                    source,
+                return Err(match err {
+                    InspectError::Sqlite(source) => ConnectionError::SchemaUnreadable {
+                        name: file.name,
+                        source,
+                    },
+                    InspectError::TooManyObjects | InspectError::TooManyColumns => {
+                        ConnectionError::SchemaTooLarge { name: file.name }
+                    }
                 });
             }
         };
@@ -178,9 +183,12 @@ impl ConnectionManager {
             )
         };
 
-        let fresh = schema::inspect(&pool)
-            .await
-            .map_err(|source| RefreshError::Inspect { name, source })?;
+        let fresh = schema::inspect(&pool).await.map_err(|err| match err {
+            InspectError::Sqlite(source) => RefreshError::Inspect { name, source },
+            InspectError::TooManyObjects | InspectError::TooManyColumns => {
+                RefreshError::TooLarge { name }
+            }
+        })?;
         let outcome = if fresh == *old {
             RefreshOutcome::Unchanged
         } else {
