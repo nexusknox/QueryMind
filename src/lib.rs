@@ -7,6 +7,7 @@ pub mod connections;
 pub mod conversation;
 pub mod error;
 pub mod handlers;
+pub mod history;
 pub mod query;
 pub mod schema;
 pub mod sql_generation;
