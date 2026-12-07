@@ -94,15 +94,15 @@ pub(super) struct CellView {
 impl ResultView {
     fn new(result: QueryResult) -> Self {
         let shown = result.rows.len();
+        let plural = if shown == 1 { "row" } else { "rows" };
         let truncated = result.truncated.map(|reason| match reason {
             Truncation::Rows => format!(
-                "Showing the first {shown} rows. The query returned more; add a LIMIT or narrow the question to see the rest."
+                "Showing the first {shown} {plural}. The query returned more; add a LIMIT or narrow the question to see the rest."
             ),
             Truncation::Size => format!(
-                "Showing the first {shown} rows. The result was cut off because it exceeded the size limit."
+                "Showing the first {shown} {plural}. The result was cut off because it exceeded the size limit."
             ),
         });
-        let plural = if shown == 1 { "row" } else { "rows" };
         let row_count = match result.truncated {
             Some(_) => format!("{shown} {plural} (limit reached)"),
             None => format!("{shown} {plural}"),

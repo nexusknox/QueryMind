@@ -198,7 +198,7 @@ async fn row_limit_is_applied_and_explained() {
 
     let (status, body) = ask_with_sql(&app, &mock, "SELECT name FROM customers ORDER BY id").await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body.contains("Showing the first 1 rows"), "{body}");
+    assert!(body.contains("Showing the first 1 row."), "{body}");
     assert!(body.contains(">Ada</td>"), "{body}");
     assert!(!body.contains(">Grace</td>"), "{body}");
 
