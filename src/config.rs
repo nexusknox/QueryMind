@@ -7,6 +7,8 @@ use std::time::Duration;
 
 use reqwest::Url;
 
+use crate::auth::AdminCredentials;
+
 const DEFAULT_BIND_ADDR: &str = "127.0.0.1:4000";
 const DEFAULT_DATABASE_PATH: &str = "data/querymind.db";
 const DEFAULT_STATIC_DIR: &str = "static";
@@ -22,6 +24,10 @@ const MAX_MAX_ROWS: usize = 10_000;
 const DEFAULT_MAX_RESULT_KB: usize = 1024;
 const MIN_MAX_RESULT_KB: usize = 16;
 const MAX_MAX_RESULT_KB: usize = 16 * 1024;
+const DEFAULT_ADMIN_USER: &str = "admin";
+/// Shortest admin password accepted. Basic auth has no lockout, so the
+/// password itself must resist guessing.
+pub const MIN_ADMIN_PASSWORD_CHARS: usize = 12;
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -39,6 +45,9 @@ pub struct Config {
     pub ai: AiSettings,
     /// Limits applied to every query run against a connected database.
     pub query_limits: QueryLimits,
+    /// `QUERYMIND_ADMIN_USER` and `QUERYMIND_ADMIN_PASSWORD`: the login
+    /// required for every page.
+    pub admin: AdminCredentials,
 }
 
 /// Resource limits for running a validated query.
@@ -113,6 +122,14 @@ impl fmt::Debug for ApiKey {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
+    #[error(
+        "QUERYMIND_ADMIN_PASSWORD is not set. Choose a password of at least {MIN_ADMIN_PASSWORD_CHARS} characters; every page requires it"
+    )]
+    MissingAdminPassword,
+    #[error("QUERYMIND_ADMIN_PASSWORD must be at least {MIN_ADMIN_PASSWORD_CHARS} characters long")]
+    AdminPasswordTooShort,
+    #[error("QUERYMIND_ADMIN_USER must not contain a colon or control characters")]
+    InvalidAdminUser,
     #[error(
         "QUERYMIND_BIND_ADDR {value:?} is not a valid socket address (expected e.g. 127.0.0.1:4000)"
     )]
@@ -195,6 +212,18 @@ impl Config {
             },
         };
 
+        let admin_user = get("QUERYMIND_ADMIN_USER", DEFAULT_ADMIN_USER);
+        if admin_user.contains(':') || admin_user.chars().any(char::is_control) {
+            return Err(ConfigError::InvalidAdminUser);
+        }
+        // Not trimmed: spaces in a password may be intentional.
+        let admin_password = lookup("QUERYMIND_ADMIN_PASSWORD")
+            .filter(|v| !v.trim().is_empty())
+            .ok_or(ConfigError::MissingAdminPassword)?;
+        if admin_password.chars().count() < MIN_ADMIN_PASSWORD_CHARS {
+            return Err(ConfigError::AdminPasswordTooShort);
+        }
+
         Ok(Self {
             bind_addr,
             database_path: get("QUERYMIND_DATABASE_PATH", DEFAULT_DATABASE_PATH).into(),
@@ -211,6 +240,7 @@ impl Config {
                 max_rows,
                 max_result_bytes: max_result_kb * 1024,
             },
+            admin: AdminCredentials::new(admin_user, admin_password),
         })
     }
 }
@@ -240,9 +270,38 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
 
+    const TEST_PASSWORD: &str = "a-long-test-password";
+
+    /// Builds a config from `pairs`, adding an admin password unless the
+    /// test sets one itself.
     fn config_from(pairs: &[(&str, &str)]) -> Result<Config, ConfigError> {
-        let map: HashMap<&str, &str> = pairs.iter().copied().collect();
+        let mut map: HashMap<&str, &str> = pairs.iter().copied().collect();
+        map.entry("QUERYMIND_ADMIN_PASSWORD")
+            .or_insert(TEST_PASSWORD);
         Config::from_lookup(|key| map.get(key).map(|v| v.to_string()))
+    }
+
+    #[test]
+    fn admin_password_is_required_and_long_enough() {
+        let missing = Config::from_lookup(|_| None).unwrap_err();
+        assert!(matches!(missing, ConfigError::MissingAdminPassword));
+        let blank = config_from(&[("QUERYMIND_ADMIN_PASSWORD", "   ")]).unwrap_err();
+        assert!(matches!(blank, ConfigError::MissingAdminPassword));
+        let short = config_from(&[("QUERYMIND_ADMIN_PASSWORD", "short-pass1")]).unwrap_err();
+        assert!(matches!(short, ConfigError::AdminPasswordTooShort));
+
+        let cfg = config_from(&[]).unwrap();
+        assert_eq!(cfg.admin.user(), "admin");
+        // The password never appears when the config is printed.
+        assert!(!format!("{cfg:?}").contains(TEST_PASSWORD));
+    }
+
+    #[test]
+    fn admin_user_can_be_changed_but_not_to_contain_a_colon() {
+        let cfg = config_from(&[("QUERYMIND_ADMIN_USER", "analyst")]).unwrap();
+        assert_eq!(cfg.admin.user(), "analyst");
+        let err = config_from(&[("QUERYMIND_ADMIN_USER", "a:b")]).unwrap_err();
+        assert!(matches!(err, ConfigError::InvalidAdminUser));
     }
 
     #[test]

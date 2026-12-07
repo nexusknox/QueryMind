@@ -1,5 +1,7 @@
 //! End-to-end tests for connecting, switching and disconnecting databases.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 
 use axum::Router;
@@ -34,6 +36,7 @@ impl TestApp {
             connections: connections.clone(),
             ai: None,
             query_limits: QueryLimits::default(),
+            admin: common::admin(),
         };
         let static_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("static");
         Self {
@@ -49,7 +52,12 @@ impl TestApp {
     }
 
     async fn send(&self, request: Request<Body>) -> (StatusCode, Option<String>, String) {
-        let response = self.router.clone().oneshot(request).await.unwrap();
+        let response = self
+            .router
+            .clone()
+            .oneshot(common::authorized(request))
+            .await
+            .unwrap();
         let status = response.status();
         let location = response
             .headers()

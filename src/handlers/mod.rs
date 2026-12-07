@@ -16,7 +16,9 @@ use std::path::Path;
 
 use askama::Template;
 use axum::Router;
+use axum::extract::DefaultBodyLimit;
 use axum::http::StatusCode;
+use axum::middleware;
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use tower_http::services::ServeDir;
@@ -24,8 +26,17 @@ use tower_http::trace::{DefaultMakeSpan, DefaultOnResponse, TraceLayer};
 use tracing::Level;
 
 use crate::AppState;
+use crate::auth;
+
+/// Largest request body accepted. Every form is small (a question is at
+/// most 1000 characters), so anything bigger is refused before parsing.
+const MAX_BODY_BYTES: usize = 64 * 1024;
 
 /// Builds the application router.
+///
+/// Layers wrap the routes from the inside out, so a request passes them in
+/// the reverse order they are listed: tracing, security headers, the
+/// admin login, the cross-site check, the body limit, then the handler.
 pub fn router(state: AppState, static_dir: &Path) -> Router {
     Router::new()
         .route("/", get(home::index))
@@ -41,6 +52,13 @@ pub fn router(state: AppState, static_dir: &Path) -> Router {
         .route("/schema/refresh", post(schema::refresh))
         .nest_service("/static", ServeDir::new(static_dir))
         .fallback(not_found)
+        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .layer(middleware::from_fn(auth::reject_cross_site))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            auth::require_admin,
+        ))
+        .layer(middleware::from_fn(auth::security_headers))
         .layer(
             TraceLayer::new_for_http()
                 .make_span_with(DefaultMakeSpan::new().level(Level::INFO))

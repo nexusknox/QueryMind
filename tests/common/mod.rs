@@ -19,6 +19,7 @@ use axum::http::{HeaderMap, Request, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use querymind::ai::AiClient;
+use querymind::auth::AdminCredentials;
 use querymind::config::QueryLimits;
 use querymind::config::{AiSettings, ApiKey};
 use querymind::connections::allowed_dir::AllowedDir;
@@ -32,6 +33,30 @@ use tokio::net::TcpListener;
 use tower::ServiceExt;
 
 pub const API_KEY: &str = "sk-test-key-1234";
+
+/// The admin login every test app is built with.
+pub const ADMIN_USER: &str = "admin";
+pub const ADMIN_PASSWORD: &str = "test-admin-password";
+
+pub fn admin() -> Arc<AdminCredentials> {
+    Arc::new(AdminCredentials::new(ADMIN_USER, ADMIN_PASSWORD))
+}
+
+/// `Authorization` header value for `user` and `password`.
+pub fn basic_auth(user: &str, password: &str) -> String {
+    use base64::Engine;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(format!("{user}:{password}"));
+    format!("Basic {encoded}")
+}
+
+/// Adds the admin login to `request`.
+pub fn authorized(mut request: Request<Body>) -> Request<Body> {
+    request.headers_mut().insert(
+        header::AUTHORIZATION,
+        basic_auth(ADMIN_USER, ADMIN_PASSWORD).parse().unwrap(),
+    );
+    request
+}
 
 /// What the fake provider answers with.
 #[derive(Clone)]
@@ -172,6 +197,7 @@ impl TestApp {
             connections: connections.clone(),
             ai,
             query_limits,
+            admin: admin(),
         };
         let static_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("static");
         Self {
@@ -196,7 +222,12 @@ impl TestApp {
     }
 
     pub async fn send(&self, request: Request<Body>) -> (StatusCode, String) {
-        let response = self.router.clone().oneshot(request).await.unwrap();
+        let response = self
+            .router
+            .clone()
+            .oneshot(authorized(request))
+            .await
+            .unwrap();
         let status = response.status();
         let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         (status, String::from_utf8_lossy(&body).into_owned())

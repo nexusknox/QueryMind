@@ -1,5 +1,7 @@
 //! End-to-end tests that send requests through the full router.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 
 use axum::Router;
@@ -22,6 +24,7 @@ async fn test_app(name: &str) -> (Router, PathBuf) {
         connections: ConnectionManager::new(allowed),
         ai: None,
         query_limits: QueryLimits::default(),
+        admin: common::admin(),
     };
     let static_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("static");
     (handlers::router(state, &static_dir), dir)
@@ -29,7 +32,9 @@ async fn test_app(name: &str) -> (Router, PathBuf) {
 
 async fn get(app: Router, uri: &str) -> (StatusCode, String, String) {
     let response = app
-        .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+        .oneshot(common::authorized(
+            Request::get(uri).body(Body::empty()).unwrap(),
+        ))
         .await
         .unwrap();
     let status = response.status();

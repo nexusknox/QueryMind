@@ -623,7 +623,7 @@ impl TestApp {
         let response = self
             .router
             .clone()
-            .oneshot(Request::post(uri).body(Body::empty()).unwrap())
+            .oneshot(authorized(Request::post(uri).body(Body::empty()).unwrap()))
             .await
             .unwrap();
         let location = response

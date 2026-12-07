@@ -38,6 +38,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .init();
 
     let config = Config::from_env()?;
+    tracing::info!(
+        user = config.admin.user(),
+        "admin login required for all pages"
+    );
     let pool = app_db::connect(&config.database_path).await?;
     tracing::info!(path = %config.database_path.display(), "application database ready");
 
@@ -72,6 +76,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             connections: connections.clone(),
             ai,
             query_limits: config.query_limits,
+            admin: Arc::new(config.admin.clone()),
         },
         &config.static_dir,
     );

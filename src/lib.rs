@@ -2,6 +2,7 @@
 
 pub mod ai;
 pub mod app_db;
+pub mod auth;
 pub mod config;
 pub mod connections;
 pub mod conversation;
@@ -17,6 +18,7 @@ use std::sync::Arc;
 use sqlx::SqlitePool;
 
 use crate::ai::AiClient;
+use crate::auth::AdminCredentials;
 use crate::config::QueryLimits;
 use crate::connections::manager::ConnectionManager;
 
@@ -37,4 +39,6 @@ pub struct AppState {
     pub ai: Option<Arc<AiClient>>,
     /// Time, row and size limits for running queries.
     pub query_limits: QueryLimits,
+    /// The login required for every page.
+    pub admin: Arc<AdminCredentials>,
 }

@@ -1222,6 +1222,7 @@ version = "0.1.0"
 dependencies = [
  "askama",
  "axum",
+ "base64 0.22.1",
  "futures-util",
  "libsqlite3-sys",
  "reqwest",
@@ -1229,6 +1230,7 @@ dependencies = [
  "serde_json",
  "sqlparser",
  "sqlx",
+ "subtle",
  "thiserror",
  "tokio",
  "tower",
