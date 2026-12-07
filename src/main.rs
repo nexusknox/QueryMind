@@ -1,4 +1,6 @@
+use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 use querymind::ai::AiClient;
 use querymind::connections::allowed_dir::AllowedDir;
@@ -7,8 +9,27 @@ use querymind::{AppState, app_db, config::Config, handlers};
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
+/// How long open requests get to finish after a shutdown signal. A
+/// question waiting on the AI provider can take longer; it is cut off
+/// rather than holding up the shutdown.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
+
+/// Returning `ExitCode` (instead of `Result` from `main`) lets startup
+/// errors be printed with their readable `Display` text. A `Result`
+/// returned from `main` is printed with `Debug`, which shows Rust struct
+/// syntax such as `InvalidBindAddr { value: "4000" }`.
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn main() -> ExitCode {
+    match run().await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env()
@@ -55,14 +76,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &config.static_dir,
     );
 
-    let listener = TcpListener::bind(config.bind_addr).await?;
+    let listener = TcpListener::bind(config.bind_addr)
+        .await
+        .map_err(|err| format!("cannot listen on {}: {err}", config.bind_addr))?;
     tracing::info!("listening on http://{}", listener.local_addr()?);
 
-    // Once the shutdown signal fires, stop accepting connections and wait
-    // for in-flight requests to finish before returning.
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    // Once the shutdown signal fires, stop accepting connections and give
+    // in-flight requests up to SHUTDOWN_GRACE to finish.
+    let (signalled_tx, signalled_rx) = tokio::sync::oneshot::channel::<()>();
+    let server = axum::serve(listener, app).with_graceful_shutdown(async move {
+        shutdown_signal().await;
+        let _ = signalled_tx.send(());
+    });
+    let deadline = async move {
+        if signalled_rx.await.is_ok() {
+            tokio::time::sleep(SHUTDOWN_GRACE).await;
+        } else {
+            // The server stopped without a signal; nothing to time out.
+            std::future::pending::<()>().await;
+        }
+    };
+    tokio::select! {
+        result = server => result?,
+        () = deadline => tracing::warn!(
+            grace_secs = SHUTDOWN_GRACE.as_secs(),
+            "requests still running after the shutdown grace period; stopping anyway"
+        ),
+    }
 
     connections.disconnect().await;
     pool.close().await;
