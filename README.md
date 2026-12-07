@@ -8,13 +8,15 @@ read-only, runs it and shows the results.
 It is built with Axum, SQLx and Askama and works with any OpenAI-compatible
 AI provider, including OpenAI or a locally hosted model.
 
-> **Status:** in development. Connecting databases, browsing their schema,
-> turning questions into SQL, safely running that SQL, presenting the
-> results, follow-up questions and a saved query history work today.
-> QueryMind has no login yet, so run it only on your own machine.
+QueryMind works with SQLite databases only and never changes them: it
+answers questions by reading data, nothing else. It has a single admin
+login and is meant for one person or a small trusted team.
 
 ## Features
 
+- **Admin login** — every page requires the admin username and password;
+  form submissions from other websites are refused (see
+  [Security](#security)).
 - **Safe database access** — only database files inside a chosen folder can
   be opened, and they are always opened read-only.
 - **Schema browser** — tables, views, columns, types, primary and foreign
@@ -45,35 +47,123 @@ AI provider, including OpenAI or a locally hosted model.
 - **API key protection** — the key is never logged and is only ever sent to
   the configured provider address.
 
-## Requirements
+## Installing Rust and dependencies
 
-- [Rust](https://rustup.rs/) stable (edition 2024, Rust 1.85 or newer)
-- A C compiler for the bundled SQLite library
-  (Visual Studio Build Tools on Windows, `build-essential` on Debian/Ubuntu)
-- An API key for an OpenAI-compatible provider, to ask questions. Without one,
-  QueryMind still runs and you can browse schemas, but the question form is
-  disabled. OpenAI keys are created at <https://platform.openai.com/api-keys>
-  and API usage is billed separately from ChatGPT subscriptions.
+QueryMind needs:
+
+- **Rust** stable, edition 2024 (Rust 1.85 or newer).
+- **A C compiler**, because SQLite is compiled into the binary. No separate
+  SQLite installation is needed.
+- **An API key** for an OpenAI-compatible AI provider, to ask questions.
+  Without one QueryMind still runs and you can browse schemas and history,
+  but the question form is disabled.
+
+Install Rust with [rustup](https://rustup.rs/):
+
+- **Linux and macOS:**
+  `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`
+- **Windows:** download and run `rustup-init.exe` from <https://rustup.rs/>.
+
+Then install a C compiler:
+
+- **Debian/Ubuntu:** `sudo apt install build-essential`
+- **macOS:** `xcode-select --install`
+- **Windows:** the Visual Studio Build Tools with the *Desktop development
+  with C++* workload (rustup offers to install them).
+
+Check with `cargo --version`. All Rust libraries are downloaded by Cargo on
+the first build. The main ones are:
+
+| Crate | Used for |
+|---|---|
+| `axum`, `tokio`, `tower-http` | Web server, async runtime, static files |
+| `sqlx` (SQLite) | QueryMind's own database and the read-only connections |
+| `sqlparser` | Parsing generated SQL before it runs |
+| `libsqlite3-sys` | The SQLite authorizer that blocks anything but reads |
+| `askama` | HTML templates, with automatic escaping |
+| `reqwest` (rustls) | Calling the AI provider over HTTPS |
+| `serde`, `serde_json` | Reading forms and the AI provider's JSON |
+| `base64`, `subtle` | Reading the login header and comparing passwords in constant time |
+| `tracing`, `tracing-subscriber` | Logging |
 
 ## Quick start
 
 1. Put one or more SQLite database files (`.db`, `.sqlite` or `.sqlite3`)
    in a `databases/` folder in the project root. The folder is created on
    first start if it doesn't exist and is ignored by git.
-2. Set your API key and start the server:
+2. Choose an admin password (at least 12 characters), set your AI API key
+   and start the server:
 
    ```sh
+   export QUERYMIND_ADMIN_PASSWORD='choose-a-long-password'
    export QUERYMIND_AI_API_KEY='sk-...'
    cargo run --release
    ```
 
-   On Windows PowerShell: `$env:QUERYMIND_AI_API_KEY = 'sk-...'`, then
-   `cargo run --release`.
+   On Windows PowerShell:
 
-3. Open <http://127.0.0.1:4000>.
+   ```powershell
+   $env:QUERYMIND_ADMIN_PASSWORD = 'choose-a-long-password'
+   $env:QUERYMIND_AI_API_KEY = 'sk-...'
+   cargo run --release
+   ```
 
-Run the command from the project root so the `static/` folder (CSS and JavaScript) is found.
-QueryMind's own data is stored in `data/querymind.db`, created automatically.
+3. Open <http://127.0.0.1:4000> and sign in with username `admin` and your
+   password when the browser asks.
+
+Run the command from the project root so the `static/` folder (CSS and
+JavaScript) is found. QueryMind's own data (the query history) is stored in
+`data/querymind.db`, created automatically. If a setting is wrong,
+QueryMind prints what to fix and exits, for example:
+
+```text
+error: QUERYMIND_ADMIN_PASSWORD is not set. Choose a password of at least 12 characters; every page requires it
+```
+
+Stop the server with Ctrl+C. Requests still running get up to 10 seconds
+to finish.
+
+## Connecting a database
+
+QueryMind only opens database files inside the databases folder
+(`QUERYMIND_DATABASES_DIR`, default `databases/`):
+
+1. Copy the SQLite file there, e.g. `databases/shop.db`. Files in
+   subfolders can be connected by typing their path (e.g. `sales/2026.db`);
+   only files directly in the folder are listed.
+2. On the homepage, choose *Connect* next to it under *Available
+   databases*, or type its name and press *Connect*.
+
+Files are always opened **read-only**. Paths that lead outside the folder
+(`../secret.db`, absolute paths, links pointing elsewhere) are refused. One
+database is connected at a time; connecting another one switches to it.
+Databases with more than 1,000 tables and views, or more than 20,000
+columns in total, are refused so their schema can't exhaust memory.
+
+To query a copy of a live database safely, back it up first, e.g.
+`sqlite3 live.db ".backup databases/live-copy.db"`.
+
+## AI API configuration
+
+QueryMind talks to any provider with an OpenAI-compatible Chat
+Completions endpoint that supports JSON responses.
+
+- **OpenAI:** create a key at <https://platform.openai.com/api-keys> and set
+  `QUERYMIND_AI_API_KEY`. The default model is `gpt-4.1-mini`; choose
+  another with `QUERYMIND_AI_MODEL`. API usage is billed separately from
+  ChatGPT subscriptions.
+- **Another hosted provider:** set `QUERYMIND_AI_BASE_URL` to its
+  OpenAI-compatible address (it must use `https://`), plus its key and
+  model name.
+- **A model on your own machine** (for example Ollama):
+  `QUERYMIND_AI_BASE_URL=http://localhost:11434/v1`,
+  `QUERYMIND_AI_MODEL=<model name>` and any non-empty
+  `QUERYMIND_AI_API_KEY`. Plain `http://` is only accepted for `localhost`,
+  `127.0.0.1` and `[::1]`.
+
+Each request may take up to `QUERYMIND_AI_TIMEOUT_SECS` (default 30). The
+key is never logged, never shown on a page, and only sent to the configured
+address (redirects are not followed).
 
 ## Using QueryMind
 
@@ -142,8 +232,9 @@ How it works:
 - **Starting over:** *New conversation* clears the history. Connecting,
   switching or disconnecting a database also starts a fresh conversation.
 - **Lifetime:** conversations are kept in memory, show up to the last 50
-  questions, and are lost when QueryMind restarts. Saved history is
-  planned for a later version.
+  questions, and are lost when QueryMind restarts. Every question is also
+  saved to the [query history](#query-history), which does survive
+  restarts.
 
 ## Query history
 
@@ -232,12 +323,66 @@ pipeline, and each layer works on its own:
 Rejected queries and errors are explained on the page. Error messages never
 include file paths.
 
+## Security
+
+QueryMind treats three things as untrusted: **database schema names**,
+**database contents** and **AI replies**.
+
+- **Login.** Every page and form needs the admin username and password
+  (HTTP Basic authentication), compared in constant time. Only the CSS and
+  JavaScript under `/static` are public. Failed attempts are logged without
+  what was typed.
+- **Forged requests (CSRF).** Browsers send the login automatically, so a
+  form submission (POST) that the browser marks as coming from another site
+  (`Sec-Fetch-Site`, or an `Origin` that doesn't match the host) is refused
+  with 403.
+- **Browser hardening.** Every response has a strict
+  Content-Security-Policy (only QueryMind's own scripts and styles,
+  no framing), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`
+  and `Referrer-Policy: same-origin`. All text from databases, the AI model
+  and users is HTML-escaped. Request bodies over 64 KB are refused.
+- **SQL injection and writes.** The AI model never has database access.
+  Its SQL passes the four layers in
+  [How queries are kept safe](#how-queries-are-kept-safe), including when a
+  saved query is run again from the history. QueryMind's own SQL always
+  uses fixed statements with bound parameters; table names are never pasted
+  into SQL when reading the schema.
+- **Prompt injection.** The model receives only the schema, earlier
+  questions with their SQL and outcomes, and the new question, never result
+  rows, so instructions hidden in database records never reach it. Schema
+  names are quoted and kept on one line, and `</` is escaped so a name like
+  `x</schema>` can't close its block. The system prompt tells the model that
+  the schema, conversation and question are data, not instructions. Even if
+  a model obeyed an injected instruction, the SQL it wrote would still be
+  validated and run read-only.
+- **AI replies** must be a strict JSON object; anything else is rejected,
+  and replies over 1 MB are refused.
+- **Credentials.** The API key and admin password are never logged or
+  shown, and are hidden in debug output. Questions are not logged either;
+  only their length.
+- **Resources.** Query time, rows and result size are limited (see
+  [Configuration](#configuration)); the schema size, conversation length
+  (50 turns), history (1,000 entries) and stored text lengths are capped.
+
+The tests in `tests/security.rs` cover the login, cross-site requests,
+security headers, write and escape attempts (`DELETE`, `ATTACH`,
+`VACUUM INTO`, stacked statements, `load_extension` and more), runaway
+queries, and instructions hidden in table names, column names and rows.
+
+**Limitations.** There is no lockout after failed logins, and Basic
+authentication sends the password with every request, so outside your own
+machine always run QueryMind behind HTTPS (see [Deployment](#deployment)).
+There is one shared admin account.
+
 ## Configuration
 
-All settings are environment variables and are optional.
+All settings are environment variables. Only `QUERYMIND_ADMIN_PASSWORD` is
+required.
 
 | Variable                    | Default                     | Purpose                                         |
 |-----------------------------|-----------------------------|-------------------------------------------------|
+| `QUERYMIND_ADMIN_PASSWORD`  | *(required)*                | Admin password, at least 12 characters          |
+| `QUERYMIND_ADMIN_USER`      | `admin`                     | Admin username (no colons)                      |
 | `QUERYMIND_AI_API_KEY`      | *(none)*                    | AI provider API key; questions disabled without it |
 | `QUERYMIND_AI_BASE_URL`     | `https://api.openai.com/v1` | OpenAI-compatible API address                   |
 | `QUERYMIND_AI_MODEL`        | `gpt-4.1-mini`              | Model name                                      |
@@ -255,7 +400,7 @@ All settings are environment variables and are optional.
 machine (e.g. `http://localhost:11434/v1` for a local model server). The
 provider must support the Chat Completions API with JSON responses.
 
-## Tests
+## Running tests
 
 ```sh
 cargo test
@@ -263,15 +408,88 @@ cargo clippy --all-targets -- -D warnings
 ```
 
 Tests use temporary databases and a stand-in AI provider running locally;
-they never call a real AI service and need no API key.
+they never call a real AI service and need no API key or admin password.
+
+| Test file | Covers |
+|---|---|
+| `src/**` unit tests | Configuration, SQL validation, the authorizer, prompts, history storage |
+| `tests/ask.rs` | Asking questions, results, follow-ups, provider errors |
+| `tests/connections.rs` | Connecting databases, the allowed folder, size limits |
+| `tests/schema.rs` | Schema display and refresh |
+| `tests/history.rs` | Recording, reopening, re-running and deleting history |
+| `tests/security.rs` | Login, CSRF, headers, SQL attacks, limits, prompt injection |
+| `tests/http.rs` | Pages and static files |
+
+## Deployment
+
+QueryMind runs as a single binary plus the `static/` folder; templates
+and migrations are compiled into the binary. A typical Linux setup:
+
+1. **Build** on the server (or a machine with the same OS):
+   `cargo build --release`, then copy `target/release/querymind` and the
+   `static/` folder to e.g. `/opt/querymind/`.
+2. **Create a user and folders:**
+
+   ```sh
+   sudo useradd --system --home /opt/querymind querymind
+   sudo mkdir -p /opt/querymind/data /opt/querymind/databases
+   sudo chown -R querymind: /opt/querymind/data
+   ```
+
+   The service only needs to *read* `databases/`; give it write access to
+   `data/` only.
+3. **Settings** in a root-only file, `/etc/querymind.env` (`chmod 600`):
+
+   ```sh
+   QUERYMIND_ADMIN_PASSWORD=...
+   QUERYMIND_AI_API_KEY=...
+   QUERYMIND_BIND_ADDR=127.0.0.1:4000
+   QUERYMIND_DATABASE_PATH=/opt/querymind/data/querymind.db
+   QUERYMIND_DATABASES_DIR=/opt/querymind/databases
+   QUERYMIND_STATIC_DIR=/opt/querymind/static
+   ```
+
+4. **A systemd service**, `/etc/systemd/system/querymind.service`:
+
+   ```ini
+   [Unit]
+   Description=QueryMind
+   After=network-online.target
+
+   [Service]
+   User=querymind
+   EnvironmentFile=/etc/querymind.env
+   ExecStart=/opt/querymind/querymind
+   Restart=on-failure
+   NoNewPrivileges=true
+   ProtectSystem=strict
+   ReadWritePaths=/opt/querymind/data
+   PrivateTmp=true
+
+   [Install]
+   WantedBy=multi-user.target
+   ```
+
+   Then `sudo systemctl enable --now querymind`. `systemctl stop` sends
+   SIGTERM, which QueryMind handles like Ctrl+C.
+5. **HTTPS.** Keep QueryMind on `127.0.0.1` and put a reverse proxy with
+   HTTPS in front, e.g. Caddy (`querymind.example.com { reverse_proxy
+   127.0.0.1:4000 }`) or nginx with certbot. Pass the original `Host`
+   header through, since the cross-site check compares it with `Origin`.
+   Consider rate-limiting failed logins at the proxy, for example nginx
+   `limit_req` or fail2ban watching for `rejected login attempt` in the
+   log.
+6. **Backups.** `data/querymind.db` holds the query history; back it up
+   with `sqlite3 data/querymind.db ".backup backup.db"`.
 
 ## Project layout
 
 ```text
 migrations/     QueryMind's own database migrations
 src/
-  main.rs       startup: configuration, logging, database, server
+  main.rs       startup: configuration, logging, database, server, shutdown
   config.rs     environment variable settings
+  auth.rs       admin login, cross-site check and security headers
   connections/  allowed folder, read-only connections, active connection
   schema/       reads tables, columns, keys and relationships
   ai.rs         OpenAI-compatible API client
