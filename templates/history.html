@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+
+{% block content %}
+<section class="panel" aria-labelledby="history-heading">
+  <div class="panel-head">
+    <h2 id="history-heading">Query history</h2>
+    <span class="muted small-inline">{{ total_entries }} entr{% if total_entries == 1 %}y{% else %}ies{% endif %}</span>
+  </div>
+
+  {% if let Some(message) = message %}
+  <p class="flash" role="status">{{ message }}</p>
+  {% endif %}
+  {% if let Some(error) = error %}
+  <p class="alert" role="alert">{{ error }}</p>
+  {% endif %}
+
+  <p class="muted small">Every question you ask is saved here with the SQL that was generated and what happened to it. Result rows are not saved; open an entry to run its query again. The newest {{ max_entries }} entries are kept.</p>
+
+  {% if entries.is_empty() %}
+  <p class="muted">No questions yet. <a href="/">Ask a question</a> and it will appear here.</p>
+  {% else %}
+  <ol class="history-list">
+    {% for entry in entries %}
+    <li class="history-item">
+      <div class="history-item-head">
+        <a class="history-question" href="/history/{{ entry.id }}">{{ entry.question }}</a>
+        <span class="status {{ entry.status_class }}">{{ entry.status_label }}</span>
+      </div>
+      <p class="muted small history-meta">
+        <span class="mono">{{ entry.database }}</span> &middot; {{ entry.executed_at }} UTC
+        {% if let Some(summary) = entry.result_summary %}&middot; {{ summary }}{% endif %}
+      </p>
+      {% if let Some(error) = entry.error %}
+      <p class="turn-note muted small">{{ error }}</p>
+      {% endif %}
+      {% if let Some(sql) = entry.sql %}
+      <details class="turn-sql">
+        <summary>SQL</summary>
+        <div class="sql-header">
+          <button type="button" class="button button-small copy-button" data-copy-target="sql-{{ entry.id }}" hidden>Copy SQL</button>
+          <span class="copy-status muted small" role="status" aria-live="polite"></span>
+        </div>
+        <pre class="sql"><code id="sql-{{ entry.id }}">{{ sql }}</code></pre>
+      </details>
+      {% endif %}
+      <div class="history-actions">
+        <a class="button button-small button-secondary" href="/history/{{ entry.id }}">Open</a>
+        <form method="post" action="/history/{{ entry.id }}/delete">
+          <button class="button button-small button-secondary" type="submit">Delete</button>
+        </form>
+      </div>
+    </li>
+    {% endfor %}
+  </ol>
+
+  {% if total_pages > 1 %}
+  <nav class="pagination" aria-label="History pages">
+    {% if page > 1 %}<a href="/history?page={{ page - 1 }}">&larr; Newer</a>{% endif %}
+    <span class="muted small-inline">Page {{ page }} of {{ total_pages }}</span>
+    {% if page < total_pages %}<a href="/history?page={{ page + 1 }}">Older &rarr;</a>{% endif %}
+  </nav>
+  {% endif %}
+
+  <form class="clear-history" method="post" action="/history/clear">
+    <label><input type="checkbox" name="confirm" value="yes" required> Yes, delete the whole history</label>
+    <button class="button button-small button-danger" type="submit">Delete all history</button>
+  </form>
+  {% endif %}
+</section>
+{% endblock %}

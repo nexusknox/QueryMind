@@ -7,6 +7,7 @@
 mod ask;
 mod connection;
 mod conversation;
+mod history;
 mod home;
 mod query_view;
 mod schema;
@@ -32,6 +33,11 @@ pub fn router(state: AppState, static_dir: &Path) -> Router {
         .route("/connection", post(connection::connect))
         .route("/connection/disconnect", post(connection::disconnect))
         .route("/conversation/new", post(conversation::new_conversation))
+        .route("/history", get(history::list))
+        .route("/history/clear", post(history::clear))
+        .route("/history/{id}", get(history::show))
+        .route("/history/{id}/run", post(history::run_again))
+        .route("/history/{id}/delete", post(history::delete))
         .route("/schema/refresh", post(schema::refresh))
         .nest_service("/static", ServeDir::new(static_dir))
         .fallback(not_found)

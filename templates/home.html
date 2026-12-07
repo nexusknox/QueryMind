@@ -266,50 +266,7 @@
     <p class="explanation">{{ explanation }}</p>
     {% endif %}
     {% if let Some(outcome) = answer.outcome %}
-    {% match outcome %}
-    {% when QueryOutcome::Ran with (result) %}
-    <h3>Results</h3>
-    <p class="muted small">Checked as a single read-only query before running.</p>
-    {% if let Some(note) = result.truncated %}
-    <p class="notice">{{ note }}</p>
-    {% endif %}
-    {% if result.rows.is_empty() %}
-    <p class="muted">The query ran but returned no rows.</p>
-    {% endif %}
-    {% if result.columns.len() > 3 %}
-    <p class="scroll-hint muted small">Scroll sideways to see all {{ result.columns.len() }} columns.</p>
-    {% endif %}
-    <div class="table-scroll" tabindex="0" role="region" aria-label="Query results">
-      <table class="result-table">
-        <thead>
-          <tr>
-            <th scope="col" class="row-num"><span class="visually-hidden">Row</span>#</th>
-            {% for column in result.columns %}<th scope="col">{{ column.name }}{% if !result.rows.is_empty() %}<span class="col-kind">{{ column.kind }}</span>{% endif %}</th>{% endfor %}
-          </tr>
-        </thead>
-        <tbody>
-          {% for row in result.rows %}
-          <tr>
-            <th scope="row" class="row-num">{{ loop.index }}</th>
-            {% for cell in row %}<td class="{{ cell.class }}"{% if let Some(detail) = cell.detail %} title="{{ detail }}"{% endif %}>{% if let Some(full) = cell.full %}<details class="long-text"><summary><span class="preview">{{ cell.text }} </span><span class="toggle show-all">show all</span><span class="toggle hide-all">hide</span></summary><div class="full-text">{{ full }}</div></details>{% else %}{{ cell.text }}{% endif %}</td>{% endfor %}
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-    {% when QueryOutcome::Rejected with (message) %}
-    <div class="alert query-rejected" role="alert">
-      <strong>Query rejected — it was not run.</strong>
-      <p>{{ message }}</p>
-    </div>
-    <p class="muted small">QueryMind only runs single, read-only SELECT queries over tables in the connected database. Try rephrasing the question.</p>
-    {% when QueryOutcome::Failed with { message, hint } %}
-    <div class="alert query-failed" role="alert">
-      <strong>The query could not be completed.</strong>
-      <p>{{ message }}</p>
-    </div>
-    <p class="muted small">{{ hint }}</p>
-    {% endmatch %}
+    {% include "partials/query_outcome.html" %}
     {% endif %}
     {% when Proposal::Clarification with { question, explanation } %}
     <h3>The question needs clarifying</h3>

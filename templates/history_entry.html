@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+
+{% block content %}
+<p class="back-link"><a href="/history">&larr; Query history</a></p>
+
+<section class="panel" aria-labelledby="entry-heading">
+  <div class="panel-head">
+    <h2 id="entry-heading">Entry #{{ entry.id }}</h2>
+    <span class="status {{ entry.status_class }}">{{ entry.status_label }}</span>
+  </div>
+
+  {% if let Some(error) = error %}
+  <p class="alert" role="alert">{{ error }}</p>
+  {% endif %}
+
+  <p class="answer-question"><span class="muted">You asked:</span> {{ entry.question }}</p>
+  <dl class="result-summary">
+    <div><dt>Database</dt><dd class="mono">{{ entry.database }}</dd></div>
+    <div><dt>Asked</dt><dd>{{ entry.executed_at }} UTC</dd></div>
+    {% if let Some(summary) = entry.result_summary %}
+    <div><dt>Result</dt><dd>{{ summary }}</dd></div>
+    {% endif %}
+  </dl>
+
+  {% if let Some(message) = entry.error %}
+  <div class="alert" role="note">
+    <strong>What went wrong</strong>
+    <p>{{ message }}</p>
+  </div>
+  {% endif %}
+
+  {% if let Some(sql) = entry.sql %}
+  <div class="sql-header">
+    <h3>Generated SQL</h3>
+    <button type="button" class="button button-small copy-button" data-copy-target="entry-sql" hidden>Copy SQL</button>
+    <span class="copy-status muted small" role="status" aria-live="polite"></span>
+  </div>
+  <pre class="sql"><code id="entry-sql">{{ sql }}</code></pre>
+  {% endif %}
+
+  {% if let Some(explanation) = entry.explanation %}
+  <h3>{{ entry.explanation_label }}</h3>
+  <p class="explanation">{{ explanation }}</p>
+  {% endif %}
+
+  <div class="history-actions">
+    {% if entry.sql.is_some() %}
+    <form method="post" action="/history/{{ entry.id }}/run">
+      <button class="button" type="submit"{% if connected.as_deref() != Some(entry.database.as_str()) %} disabled{% endif %}>Run this query again</button>
+    </form>
+    {% endif %}
+    <form method="post" action="/ask">
+      <input type="hidden" name="question" value="{{ entry.question }}">
+      <button class="button button-secondary" type="submit"{% if !ai_configured || connected.is_none() %} disabled{% endif %}>Ask again</button>
+    </form>
+    <form method="post" action="/history/{{ entry.id }}/delete">
+      <button class="button button-secondary" type="submit">Delete entry</button>
+    </form>
+  </div>
+  {% if entry.sql.is_some() && connected.as_deref() != Some(entry.database.as_str()) %}
+  <p class="muted small">To run this query again, <a href="/">connect <span class="mono">{{ entry.database }}</span></a> first.</p>
+  {% endif %}
+  <p class="muted small"><em>Run this query again</em> re-checks the saved SQL and runs it on the current contents of the database. <em>Ask again</em> sends the question to the AI model for a fresh answer.</p>
+</section>
+
+{% if let Some(outcome) = outcome %}
+<section class="panel" aria-labelledby="rerun-heading">
+  <h2 id="rerun-heading">Run again</h2>
+  {% if let Some(id) = rerun_id %}
+  <p class="muted small">Saved to the history as <a href="/history/{{ id }}">entry #{{ id }}</a>.</p>
+  {% endif %}
+  {% include "partials/query_outcome.html" %}
+</section>
+{% endif %}
+{% endblock %}
