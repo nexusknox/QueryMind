@@ -52,6 +52,8 @@ pub(super) struct Answer {
     pub turn_number: Option<usize>,
     /// Whether earlier turns were used as context.
     pub follow_up: bool,
+    /// The query history entry, or `None` if saving it failed.
+    pub history_id: Option<i64>,
 }
 
 /// One earlier turn in the conversation list.

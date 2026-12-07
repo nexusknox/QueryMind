@@ -27,6 +27,8 @@ struct ActiveConnection {
 /// Everything needed to answer a question about the connected database,
 /// read under one lock so all of it belongs to the same database.
 pub struct AskContext {
+    /// File name of the connected database, for the query history.
+    pub database: String,
     pub pool: SqlitePool,
     pub schema: Arc<DatabaseSchema>,
     /// Identifies the conversation the context came from; pass it back to
@@ -209,6 +211,7 @@ impl ConnectionManager {
     /// Pool, schema and conversation history for answering a question.
     pub async fn ask_context(&self) -> Option<AskContext> {
         self.active.read().await.as_ref().map(|c| AskContext {
+            database: c.info.name.clone(),
             pool: c.pool.clone(),
             schema: Arc::clone(&c.schema),
             conversation_id: c.conversation.id(),

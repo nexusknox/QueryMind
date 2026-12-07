@@ -234,6 +234,11 @@
     {% if answer.follow_up %}
     <p class="muted small follow-up-note">Follow-up: earlier questions in this conversation were used to interpret this one.</p>
     {% endif %}
+    {% if let Some(id) = answer.history_id %}
+    <p class="muted small history-note">Saved to <a href="/history/{{ id }}">query history</a>.</p>
+    {% else %}
+    <p class="notice history-note">This question could not be saved to the query history. The answer below is unaffected; see the server log for details.</p>
+    {% endif %}
     {% match answer.proposal %}
     {% when Proposal::Sql with { sql, explanation } %}
     {% if let Some(outcome) = answer.outcome %}

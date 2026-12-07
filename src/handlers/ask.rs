@@ -9,7 +9,7 @@
 //! Follow-up questions work the same way as first questions: the earlier
 //! turns only go into the prompt, and the new SQL is validated on its own.
 //! Afterwards the turn (question, reply and outcome, never result rows) is
-//! added to the conversation.
+//! added to the conversation and recorded in the query history.
 
 use axum::Form;
 use axum::extract::State;
@@ -23,6 +23,7 @@ use crate::AppState;
 use crate::ai::AiError;
 use crate::conversation::{TurnOutcome, TurnReply};
 use crate::error::AppError;
+use crate::history::{self, NewEntry, Status};
 use crate::query::{self, ExecutionError, QueryError};
 use crate::sql_generation::{self, GenerationError, Proposal};
 
@@ -103,14 +104,36 @@ async fn answer(
             Ok(proposal) => proposal,
             Err(err) => {
                 tracing::warn!(error = %err, "SQL generation failed");
-                return Err((status_for(&err), err.user_message().to_owned()));
+                let message = err.user_message();
+                record_history(
+                    state,
+                    &NewEntry {
+                        question,
+                        sql: None,
+                        explanation: None,
+                        status: Status::AiError,
+                        database: &ctx.database,
+                        error: Some(message.to_owned()),
+                        row_count: None,
+                        elapsed_ms: None,
+                    },
+                )
+                .await;
+                return Err((status_for(&err), message.to_owned()));
             }
         };
 
-    let (status, outcome, reply) = match &proposal {
+    let (status, outcome, reply, entry) = match &proposal {
         Proposal::Sql { sql, explanation } => {
             // Validated independently, exactly like a first question.
             let result = query::run(&ctx.pool, &ctx.schema, sql, &state.query_limits).await;
+            let entry = NewEntry::for_query(
+                question,
+                sql,
+                Some(explanation.as_str()).filter(|e| !e.is_empty()),
+                &ctx.database,
+                &result,
+            );
             let status = match &result {
                 Ok(result) => {
                     tracing::info!(
@@ -131,13 +154,32 @@ async fn answer(
                 explanation: explanation.clone(),
                 outcome: TurnOutcome::from_result(&result),
             };
-            (status, Some(QueryOutcome::from_result(result)), reply)
+            (
+                status,
+                Some(QueryOutcome::from_result(result)),
+                reply,
+                entry,
+            )
         }
-        Proposal::Clarification { question, .. } => (
+        Proposal::Clarification {
+            question: clarifying,
+            ..
+        } => (
             StatusCode::OK,
             None,
             TurnReply::Clarification {
-                question: question.clone(),
+                question: clarifying.clone(),
+            },
+            NewEntry {
+                question,
+                sql: None,
+                // The clarifying question is what the user needs to see again.
+                explanation: Some(clarifying),
+                status: Status::Clarification,
+                database: &ctx.database,
+                error: None,
+                row_count: None,
+                elapsed_ms: None,
             },
         ),
         Proposal::CannotAnswer { explanation } => (
@@ -146,8 +188,19 @@ async fn answer(
             TurnReply::CannotAnswer {
                 explanation: explanation.clone(),
             },
+            NewEntry {
+                question,
+                sql: None,
+                explanation: Some(explanation),
+                status: Status::CannotAnswer,
+                database: &ctx.database,
+                error: None,
+                row_count: None,
+                elapsed_ms: None,
+            },
         ),
     };
+    let history_id = record_history(state, &entry).await;
 
     let turn_number = state
         .connections
@@ -165,11 +218,32 @@ async fn answer(
             outcome,
             turn_number,
             follow_up: ctx.history.is_some(),
+            history_id,
         },
     ))
 }
 
-fn query_status(err: &QueryError) -> StatusCode {
+/// Saves `entry` to the query history. A failure is logged and reported
+/// as `None`, but never stops the answer from being shown.
+pub(super) async fn record_history(state: &AppState, entry: &NewEntry<'_>) -> Option<i64> {
+    match history::record(&state.app_db, entry).await {
+        Ok(id) => {
+            tracing::info!(
+                history_id = id,
+                status = entry.status.as_str(),
+                database = entry.database,
+                "query recorded in history"
+            );
+            Some(id)
+        }
+        Err(err) => {
+            tracing::error!(error = %err, "failed to record query history");
+            None
+        }
+    }
+}
+
+pub(super) fn query_status(err: &QueryError) -> StatusCode {
     match err {
         QueryError::Rejected(_) => StatusCode::UNPROCESSABLE_ENTITY,
         QueryError::Failed(ExecutionError::Timeout(_)) => StatusCode::GATEWAY_TIMEOUT,
